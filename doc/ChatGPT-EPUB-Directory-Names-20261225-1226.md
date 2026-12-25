@@ -2,8 +2,8 @@
 
 **User:** Anonymous  
 **Created:** 2026/12/25 8:39:44  
-**Updated:** 2026/12/25 12:03:41  
-**Exported:** 2026/12/25 12:26:47  
+**Updated:** 2026/12/25 13:11:41  
+**Exported:** 2026/12/25 13:19:14  
 **Link:** [<https://chatgpt.com/c/6b2e1dbf-c7e4-83ed-aa98-580681ad42ff>](https://chatgpt.com/c/6b2e1dbf-c7e4-83ed-aa98-580681ad42ff)
 
 ## Prompt:
@@ -5123,6 +5123,582 @@ The central principle I added to the revised specification is:
 > **The basename identifies the image; the directory identifies its download priority.**
 
 Together with the original principle, *Authors choose paths. Packers sort paths.*, this gives the specification a consistent separation between resource identity, resource placement and archive generation.
+
+## Prompt:
+
+12/25/2026, 12:42:04 PM
+
+one detail i dislike about the current filesystem layout is the path "z/config.toml", because the project config file path should not depend on the "z" directory. on the opposite, the filesystem layout should be explained by the config.toml file, something like
+
+    source_directory = "z"
+
+also the "shell.nix" file should be in the project root directory, so i can simply call "shell-nix" to enter the build environment. (also the shell.nix file has to know the config `source_directory = "z"` to setup environment variables like `PATH`, probably shell.nix can load it from the config.toml file)
+
+also the magic empty ".nojekyll" file (for github pages) should be in the project root directory
+
+also there should be a top-level `.gitignore` file, so i can keep using top-level directories like `trash`
+
+## Response:
+
+12/25/2026, 12:42:18 PM
+
+I think this is a good reason to reconsider the earlier constraint that the root directory should contain as few files as possible.
+
+Your EPUB is not just a publication. It is also a **self-contained, reproducible software project**. Both the publication and the software project have legitimate requirements for root-level files.
+
+In particular, I agree that `config.toml` should describe the filesystem layout rather than depend on it. Otherwise, you introduce a circular dependency: you need to know the source directory to find the configuration file that tells you where the source directory is.
+
+## 1. Proposed root directory structure
+
+With your additional requirements, the physical ZIP entry order would become:
+
+``` text
+mimetype
+.gitignore
+.nojekyll
+META-INF/container.xml
+config.toml
+content.opf
+index.xhtml
+license.txt
+readme.md
+s/cover.avif
+s/nav.xhtml
+shell.nix
+t/fulltext.xhtml
+t/style.css
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+...
+w/001.avif
+w/001.xhtml
+...
+x/allpages.xhtml
+z/bin/...
+z/data/...
+z/doc/...
+z/scripts/...
+z/src/...
+z/tests/...
+```
+
+There are three interesting consequences:
+
+- `.gitignore` and `.nojekyll` sort before `META-INF/container.xml`.
+- `config.toml` sorts before `content.opf`.
+- `shell.nix` sorts after `s/` but before `t/`.
+
+None of these is particularly problematic, provided that these additional root-level files remain small.
+
+I would **not introduce additional exceptions to the alphabetical sorting algorithm** to accommodate them.
+
+## 2. Relax the requirement that `container.xml` must be the second entry
+
+Previously, we considered making `META-INF/container.xml` the second ZIP entry and `content.opf` the third.
+
+I would now replace this positional requirement with a **byte-oriented performance recommendation**.
+
+For sequential streaming, what matters is not really the number of preceding files, but the number of preceding bytes.
+
+Consider the following hypothetical ZIP entry sizes, including local headers and filenames:
+
+| File | Compressed data | Local header + name | Cumulative size |
+|----|---:|---:|---:|
+| `mimetype` | 20 B | 38 B | 58 B |
+| `.gitignore` | 100 B | 40 B | 198 B |
+| `.nojekyll` | 0 B | 39 B | 237 B |
+| `META-INF/container.xml` | 145 B | 52 B | 434 B |
+| `config.toml` | 500 B | 41 B | 975 B |
+| `content.opf` | 5,000 B | 41 B | 6,016 B |
+
+In this example, the complete Package Document is still available within the first 6 KiB.
+
+The additional overhead is negligible compared with your approximately 200 MB publication.
+
+I would therefore recommend the following non-normative performance targets for the specification:
+
+| Resource                          |       Preferred availability |
+|-----------------------------------|-----------------------------:|
+| `mimetype`                        |               First 58 bytes |
+| `META-INF/container.xml`          |                  First 4 KiB |
+| `content.opf`                     |                 First 64 KiB |
+| `index.xhtml`                     |                First 128 KiB |
+| Central Directory and end records | Last 64 KiB, where practical |
+
+These should be optimization targets, not conformance requirements.
+
+This also makes the specification more extensible for other authors who might have different requirements for root-level files.
+
+## 3. Classify root-level files by their purpose
+
+Rather than defining the root directory exclusively as a location for publication entry points, I would define it as the location for **externally discoverable resources**.
+
+| File | Discovering application or convention |
+|----|----|
+| `mimetype` | EPUB and MIME identification |
+| `META-INF/container.xml` | EPUB reading systems |
+| `content.opf` | EPUB Package Document, discovered through `container.xml` |
+| `index.xhtml` | Custom web-based reader |
+| `license.txt` | Humans and license discovery tools |
+| `readme.md` | Git hosting platforms and humans |
+| `config.toml` | Publication build system |
+| `shell.nix` | Nix build environment |
+| `.gitignore` | Git |
+| `.nojekyll` | GitHub Pages |
+
+Some of these filenames are mandated by external specifications, some are established conventions, and some are conventions established by your own project.
+
+The common property is that **their location must be discoverable without first understanding the project's internal directory structure**.
+
+This is a better criterion than simply minimizing the number of files in the root directory.
+
+## 4. Using `config.toml` to describe the filesystem layout
+
+I would consider moving all configurable directory names into `config.toml`, not just the source directory.
+
+``` toml
+# Publication directory layout.
+#
+# Directory names determine download priorities through
+# bytewise lexicographical ordering of ZIP entry paths.
+
+startup_directory = "s"
+text_directory = "t"
+illustrated_text_directory = "u"
+pages_directory = "w"
+aggregate_directory = "x"
+source_directory = "z"
+```
+
+Alternatively, if your configuration file contains many unrelated settings, you could use a TOML table:
+
+``` toml
+[directories]
+startup = "s"
+text = "t"
+illustrated_text = "u"
+pages = "w"
+aggregate = "x"
+source = "z"
+```
+
+I prefer the first version if you want to retain the explicit `source_directory` variable name.
+
+In Python 3.11 or later:
+
+``` python
+from pathlib import Path
+import tomllib
+
+project_dir = Path.cwd()
+
+with (project_dir / "config.toml").open("rb") as f:
+    config = tomllib.load(f)
+
+source_dir = project_dir / config["source_directory"]
+pages_dir = project_dir / config["pages_directory"]
+text_dir = project_dir / config["text_directory"]
+```
+
+This assumes that the generator is invoked from the project root. Alternatively, you could locate the root by searching parent directories for `config.toml`.
+
+An additional advantage is that another publication could use more descriptive directory names without modifying the generator itself.
+
+The generator should validate that the configured directory names preserve the intended download priorities.
+
+## 5. Reading `config.toml` directly from `shell.nix`
+
+Yes, Nix has built-in TOML parsing through `builtins.fromTOML`, so you do not need an external TOML parser or a Python bootstrap script.
+
+For example:
+
+``` nix
+{ pkgs ? import <nixpkgs> {} }:
+
+let
+  config = builtins.fromTOML (
+    builtins.readFile ./config.toml
+  );
+
+  sourceDirectory = config.source_directory;
+
+in
+pkgs.mkShell {
+  packages = with pkgs; [
+    python3
+  ];
+
+  SOURCE_DIRECTORY = sourceDirectory;
+
+  shellHook = ''
+    export PROJECT_DIR="$PWD"
+    export SOURCE_DIR="$PROJECT_DIR/$SOURCE_DIRECTORY"
+
+    export PATH="$SOURCE_DIR/bin:$PATH"
+    export PYTHONPATH="$SOURCE_DIR/src''${PYTHONPATH:+:$PYTHONPATH}"
+  '';
+}
+```
+
+Now you can simply run the standard Nix command from the project root:
+
+``` bash
+nix-shell
+```
+
+And inside the resulting environment:
+
+``` console
+$ echo "$SOURCE_DIRECTORY"
+z
+
+$ echo "$SOURCE_DIR"
+/path/to/book/z
+```
+
+The important property is that `shell.nix` contains no hardcoded reference to `z`.
+
+If you later change:
+
+``` toml
+source_directory = "z"
+```
+
+to:
+
+``` toml
+source_directory = "z-source"
+```
+
+and rename the directory accordingly, the environment adapts automatically.
+
+For fully reproducible builds, you would additionally want to pin the `nixpkgs` revision rather than rely on the user's mutable `<nixpkgs>` channel. The example above focuses on configuration discovery and has not been tested in Nix.
+
+## 6. Keep `.gitignore` at the root
+
+I agree that `.gitignore` belongs at the project root, especially if you want to use temporary working directories outside the source directory.
+
+For example:
+
+``` gitignore
+/trash/
+/tmp/
+/build/
+/result
+/.direnv/
+/.venv/
+
+__pycache__/
+*.pyc
+```
+
+This allows your working tree to look like:
+
+``` text
+.
+├── .gitignore
+├── .nojekyll
+├── META-INF/
+├── config.toml
+├── content.opf
+├── index.xhtml
+├── license.txt
+├── mimetype
+├── readme.md
+├── s/
+├── shell.nix
+├── t/
+├── trash/               # Ignored
+├── u/
+├── w/
+├── x/
+└── z/
+    ├── bin/
+    ├── data/
+    ├── doc/
+    ├── scripts/
+    ├── src/
+    └── tests/
+```
+
+One important distinction for your EPUB generator is that **file selection and file ordering are separate operations**.
+
+You could use Git itself to determine which files belong to the publication:
+
+``` bash
+git ls-files -z
+```
+
+Or in Python:
+
+``` python
+import subprocess
+
+def tracked_files():
+    output = subprocess.check_output(
+        ["git", "ls-files", "-z"]
+    )
+
+    return [
+        path.decode("utf-8")
+        for path in output.split(b"\0")
+        if path
+    ]
+```
+
+This assumes that all publication resources are tracked by Git and that paths are UTF-8 encoded.
+
+However, I would not make Git a requirement of the linearized EPUB specification. An unpacked EPUB without a `.git` directory should still be trivially repackable.
+
+Git-aware file selection is an implementation detail of your development workflow, not a requirement of the archive format.
+
+## 7. Keep `.nojekyll` at the root
+
+The empty `.nojekyll` file is a particularly good example of why positional requirements are unnecessarily restrictive.
+
+Its total ZIP overhead, assuming `STORE` compression and minimal ZIP headers, is:
+
+| Component                  |  Bytes |
+|----------------------------|-------:|
+| Local file header          |     30 |
+| Local filename             |      9 |
+| File data                  |      0 |
+| Central Directory header   |     46 |
+| Central Directory filename |      9 |
+| **Total**                  | **94** |
+
+Of these, only **39 bytes** precede `META-INF/container.xml`.
+
+There is practically no reason to sacrifice GitHub Pages compatibility to save 39 bytes of sequential startup overhead.
+
+Incidentally, this is also a good reason to recommend storing empty files without compression. An empty raw DEFLATE stream can actually be larger than its uncompressed contents.
+
+## 8. `shell.nix` does not interfere with `s/`
+
+One subtle but useful property of your naming scheme is that `shell.nix` does not sort inside the `s/` resource group.
+
+Consider:
+
+``` console
+$ printf '%s\n' \
+    s/cover.avif \
+    s/nav.xhtml \
+    s0/example \
+    shell.nix \
+    t/fulltext.xhtml |
+    LC_ALL=C sort
+s/cover.avif
+s/nav.xhtml
+s0/example
+shell.nix
+t/fulltext.xhtml
+```
+
+This works because:
+
+``` text
+/    0x2f
+0    0x30
+h    0x68
+```
+
+Therefore, even though `shell.nix` starts with `s`, it does not interrupt the contiguous physical region occupied by `s/`.
+
+This means we can also relax our previous suggestion to reserve all filenames beginning with `s` through `z`.
+
+We only need to reserve the actual directory names and maintain awareness of where additional root-level files will sort.
+
+## 9. Would it be preferable to rename `config.toml`?
+
+One possible alternative, if you wanted to keep `content.opf` as early as possible, would be to use a conventional project-specific configuration filename that sorts after it.
+
+For example:
+
+``` text
+content.opf
+epub.toml
+index.xhtml
+license.txt
+readme.md
+```
+
+Or even:
+
+``` text
+content.opf
+index.xhtml
+license.txt
+project.toml
+readme.md
+```
+
+| Filename           | Advantage                                       |
+|--------------------|-------------------------------------------------|
+| `config.toml`      | Generic, obvious, familiar                      |
+| `epub.toml`        | Publication-specific, sorts after `content.opf` |
+| `project.toml`     | Describes the entire project                    |
+| `pyproject.toml`   | Established Python project convention           |
+| `publication.toml` | Explicitly describes the publication            |
+
+I particularly like `epub.toml` if the configuration is specific to generating the publication.
+
+However, I would not rename an existing `config.toml` solely to save a few hundred bytes of startup latency. That would be optimizing a relatively insignificant detail at the expense of an otherwise natural filename.
+
+## 10. Revised design principle for `linearized-epub-spec`
+
+I would update the specification to distinguish between **root-level discovery resources** and **priority-level resources**.
+
+| Location | Purpose                                          |
+|----------|--------------------------------------------------|
+| `/`      | Publication, project and deployment entry points |
+| `s/`     | Startup resources                                |
+| `t/`     | Full text                                        |
+| `u/`     | Illustrated text                                 |
+| `v/`     | Reserved                                         |
+| `w/`     | Original scanned pages                           |
+| `x/`     | Aggregate documents                              |
+| `y/`     | Reserved                                         |
+| `z/`     | Source files and auxiliary resources             |
+
+The root-level files `.gitignore`, `.nojekyll`, `config.toml` and `shell.nix` should be permitted examples, not mandatory features of the specification.
+
+I would also explicitly avoid requiring that `META-INF/container.xml` and `content.opf` occupy the second and third ZIP entries, respectively. Their early availability is a performance objective, not a reason to complicate the ordering algorithm.
+
+**The only exceptional filename in the packing algorithm should remain `mimetype`.**
+
+Everything else, including dotfiles, configuration files, development environments and publication resources, should follow exactly the same bytewise lexicographical ordering rule.
+
+This preserves what I consider the most important property of your specification: a general-purpose ZIP packer does not need to understand the internal architecture of the publication to preserve its linearization.
+
+I have kept this as a design discussion rather than modifying Draft 0.2 yet.
+
+## Prompt:
+
+12/25/2026, 1:10:36 PM
+
+# Selected text:
+
+## Selection 1
+
+You could use Git itself to determine which files belong to the publication:
+
+## My request:
+
+yes, the file selection for generated EPUB files is already based on the current git tree. currently this is implemented in [<https://github.com/milahu/epub-fxl-scanner/blob/main/bin/120-git2epub.py>](https://github.com/milahu/epub-fxl-scanner/blob/main/bin/120-git2epub.py)
+
+(the 120-git2epub.py script also generates a git-init.py file, so an extracted EPUB file can be turned into a git repo, because in my workflow, EPUB files are just "build artifacts" or "snapshots", and "the source of truth" are git repos, so the EPUB documents are collaboratively editable with minimal diffs)
+
+> Relax the requirement that container.xml must be the second entry
+
+yes, these top-level files (.gitignore, .nojekyll, config.toml, shell.nix, ...) are small enough so they dont hurt the performance of our linearized EPUB files. EPUB readers can simply start fetching the whole EPUB file (not just the first 64 KB) and start rendering the first pages as soon as possible.
+
+> I have kept this as a design discussion rather than modifying Draft 0.2 yet.
+
+with these changes, please generate linearized-epub-spec version 0.3
+
+## Response:
+
+12/25/2026, 1:10:40 PM
+
+> **Inspected files and updated README discovery rules**
+>
+> **Inspecting Files and Reading README**
+>
+> Worked for 44s
+
+[Download linearized-epub-spec — Draft 0.3 (readme.md)](sandbox:/mnt/data/readme-0.3.md)
+
+I have updated Draft 0.2 while preserving the existing specification, including the priority levels, first-use placement, image naming conventions and deterministic packing algorithm.
+
+## Changes in Draft 0.3
+
+| Feature | Change |
+|----|----|
+| Root directory | Permits externally discoverable project, build and deployment files |
+| `config.toml` | Moved from `z/` to the project root |
+| `shell.nix` | Root-level development environment with TOML configuration discovery |
+| `.gitignore` | Root-level repository-wide exclusions |
+| `.nojekyll` | Root-level GitHub Pages compatibility |
+| `git-init.py` | Documents repository initialization from extracted snapshots |
+| Git integration | Separates file selection from physical archive ordering |
+| Sequential streaming | Explicitly supports progressive processing of an ordinary complete HTTP GET |
+| Random access | Expanded Central Directory and HTTP range recommendations |
+| Bootstrap ordering | Removes fixed positional requirements except for `mimetype` |
+
+## Updated reference layout
+
+The specification now includes the following physical ZIP entry order:
+
+``` text
+mimetype
+.gitignore
+.nojekyll
+META-INF/container.xml
+config.toml
+content.opf
+git-init.py
+index.xhtml
+license.txt
+readme.md
+s/cover.avif
+s/nav.xhtml
+shell.nix
+t/fulltext.xhtml
+t/style.css
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+u/007.1.avif
+u/007.xhtml
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+w/007.avif
+w/007.xhtml
+w/203.avif
+w/203.xhtml
+x/allpages.xhtml
+z/bin/scan.py
+z/doc/build.md
+z/src/scanner/__init__.py
+z/tests/test_pages.py
+```
+
+## Git as the source of truth
+
+I have introduced a dedicated section describing your development model:
+
+> In the epub-fxl-scanner workflow, the Git repository is the source of truth. Contributors review changes to individual files rather than diffs of a binary EPUB. Each EPUB is a build artifact: a snapshot of the selected Git tree plus generated files such as `git-init.py`.
+
+This distinction is important because it separates three independent operations:
+
+| Operation               | Responsibility                   |
+|-------------------------|----------------------------------|
+| File selection          | Git and the build system         |
+| Resource placement      | Publication author and generator |
+| Physical entry ordering | ZIP packer                       |
+
+Git remains optional for implementing the specification. An extracted EPUB can still be repacked without initializing a repository.
+
+## Sequential streaming
+
+I deliberately avoided introducing a mandatory 64 KiB bootstrap region or any other fixed-size boundary.
+
+The specification now explicitly states:
+
+> A reader can start a normal HTTP GET for the **entire EPUB** and process the response as it arrives. It need not issue a preliminary range request, stop at 64 KiB or wait for the transfer to finish.
+
+This preserves the distinction between sequential streaming and random-access streaming without unnecessarily coupling either approach to a particular network request strategy.
+
+The original packing algorithm remains unchanged. **`mimetype` is still the only exception to ordinary bytewise lexicographical ordering.**
+
+I verified both example path listings programmatically and checked the Python snippets for syntax errors. I have not independently inspected the current GitHub implementation of `120-git2epub.py`, executed the Nix example, or tested the specification against an actual EPUB reader. The Git workflow description is based on your explanation, and the original Draft 0.2 remains unchanged.
 
 ------------------------------------------------------------------------
 

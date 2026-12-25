@@ -1,6 +1,6 @@
 # Linearized EPUB Specification
 
-`linearized-epub-spec` · Draft 0.2 · Independent EPUB 3.3 packaging profile
+`linearized-epub-spec` · Draft 0.3 · Independent EPUB 3.3 packaging profile
 
 Linearized EPUB puts the parts of a book that are useful first near the beginning of its ZIP archive. A sequential reader can start with the text, add illustrations as they arrive, and then display the original scanned pages. It need not wait for the source files or the ZIP central directory.
 
@@ -21,13 +21,18 @@ This abbreviated listing shows physical file order. The gaps between page number
 
 ```text
 mimetype
+.gitignore
+.nojekyll
 META-INF/container.xml
+config.toml
 content.opf
+git-init.py
 index.xhtml
 license.txt
 readme.md
 s/cover.avif
 s/nav.xhtml
+shell.nix
 t/fulltext.xhtml
 t/style.css
 u/001.1.avif
@@ -49,7 +54,6 @@ w/203.avif
 w/203.xhtml
 x/allpages.xhtml
 z/bin/scan.py
-z/config.toml
 z/doc/build.md
 z/src/scanner/__init__.py
 z/tests/test_pages.py
@@ -57,20 +61,25 @@ z/tests/test_pages.py
 
 This is a layout example, not a complete EPUB test fixture. AVIF illustrates the source project's image format. It is not a core EPUB 3.3 image type; supply applicable fallbacks or use core formats such as JPEG or PNG.
 
-## 3. Keep the root small
+## 3. Root-level discovery
 
-Use the root only for the following entry points and the priority directories. Keep build files, dotfiles, and other project material under `z/` when included.
+Keep the root small, but allow files that readers, contributors, build tools or hosting platforms need to find before they know the project's directory layout. Put bulk resources and implementation files in priority directories. **Only `mimetype` has a fixed position.** Neither `META-INF/container.xml` nor `content.opf` needs a particular entry number. Minimize the bytes that precede them instead.
 
 | Path | Role |
 | --- | --- |
 | `mimetype` | Required EPUB identification file |
-| `META-INF/` | EPUB container files, including required `container.xml` |
+| `.gitignore` | Repository-wide exclusions, such as `/trash/` |
+| `.nojekyll` | Empty marker for GitHub Pages when the root is the publishing source |
+| `META-INF/container.xml` | Required EPUB package discovery document |
+| `config.toml` | Project configuration, including the location of source files |
 | `content.opf` | Package document for conventional EPUB readers |
-| `index.xhtml` | Optional entry point for a custom reader |
-| `license.txt` | Optional license notice |
-| `readme.md` | Optional human-readable introduction |
+| `git-init.py` | Generated helper for initializing a repository from a snapshot |
+| `index.xhtml` | Optional custom reader; EPUB does not launch it automatically |
+| `license.txt` | License notice |
+| `readme.md` | Human-readable project introduction |
+| `shell.nix` | Development environment discovered by `nix-shell` |
 
-The last three names are conventions of this profile, not W3C requirements. EPUB does not automatically launch `index.xhtml`. A client that recognizes it can offer it as a separate reading interface.
+Project files are optional. Sort them exactly like publication resources: `.gitignore` precedes `META-INF/container.xml`, `config.toml` precedes `content.opf`, and `shell.nix` falls between `s/` and `t/`. No root-file allowlist or special sorting pass is necessary.
 
 A required document need not have a required filename. For example, the package document is required, but the name `content.opf` is not. Place it at the root, after the container files and before `index.xhtml`, and identify its actual path in `META-INF/container.xml`:
 
@@ -118,7 +127,7 @@ x/allpages.xhtml
 y0/supplement.xhtml
 y1/notes.xhtml
 y2/credits.xhtml
-z/config.toml
+z/src/build.py
 ```
 
 This works because `/` (hex `2f`) sorts before `0` (hex `30`), and digits sort before the next lowercase letter. Every file under `s/` therefore precedes every file under `s0/`, which precedes `t/`. Use `s0/`, not `s/0/`, to create a sibling level. Use fixed-width suffixes if needed: `s10/` sorts before `s2/`.
@@ -156,7 +165,41 @@ Resolve references from the referring document, not the archive root:
 | `w/003.xhtml` | `../u/003.avif` | `u/003.avif` |
 | `x/allpages.xhtml` | `../u/003.avif` | `u/003.avif` |
 
-## 6. Repacking
+## 6. Source snapshots and repacking
+
+### Configuration precedes the source tree
+
+Keep `config.toml` at the project root so a tool can locate the source tree without already knowing its name. For the layout in section 2, the relevant setting is:
+
+```toml
+source_directory = "z"
+```
+
+Resolve this path relative to the project root. A root-level `shell.nix` can read the same setting instead of hardcoding `z`. This minimal example assumes `nix-shell` is invoked from the project root:
+
+```nix
+{ pkgs ? import <nixpkgs> {} }:
+let
+  config = builtins.fromTOML (builtins.readFile ./config.toml);
+in pkgs.mkShell {
+  SOURCE_DIRECTORY = config.source_directory;
+  shellHook = ''
+    export PATH="$PWD/$SOURCE_DIRECTORY/bin:$PATH"
+  '';
+}
+```
+
+This example illustrates discovery, not a pinned build environment. The ZIP packer does not read the configuration to decide ordering.
+
+### Git selects files; paths determine order
+
+In the [epub-fxl-scanner workflow](https://github.com/milahu/epub-fxl-scanner/blob/main/bin/120-git2epub.py), the Git repository is the source of truth. Contributors review changes to individual files rather than diffs of a binary EPUB. Each EPUB is a build artifact: a snapshot of the selected Git tree plus generated files such as `git-init.py`.
+
+Select the tree's files, add the generated files, then apply the same ordering rules to the complete set. Do not include `.git/` or untracked working files. A root `.gitignore` containing `/trash/` keeps local scratch files out of normal staging; it does not exclude files already tracked by Git.
+
+After extraction, a contributor can inspect `git-init.py` and use it to initialize a local repository. A snapshot alone does not preserve the original commit history. Git, Nix and the helper are optional: readers and repackers need none of them. Never run build tools automatically when opening a book.
+
+### Ordering an already selected file set
 
 The following Python function implements the ordering rules. Its input is a collection of unique, valid, root-relative archive path strings, not host filesystem paths.
 
@@ -175,11 +218,23 @@ For reproducible builds, also fix timestamps (for example `1980-01-01 00:00:00`)
 
 ## 7. Sequential readers and ZIP writers
 
+### Sequential delivery
+
+A reader can start a normal HTTP GET for the **entire EPUB** and process the response as it arrives. It need not issue a preliminary range request, stop at 64 KiB or wait for the transfer to finish. Render the first available pages as soon as their required resources arrive, then continue processing the same stream. A small initial range is an optional client strategy, not a publication boundary.
+
 Path order controls when bytes arrive. It does not guarantee that a ZIP library can read an unfinished archive. Many libraries seek to the central directory at the end. A sequential client instead processes local headers and caches resources as they arrive.
 
 For reliable forward-only processing, writers should populate local sizes and CRC-32 values, avoid data descriptors (general-purpose flag bit 3), and use a seekable output file when necessary. In particular, a stored entry with an unknown local size has no reliable end marker in arbitrary binary data. Do not scan for ZIP signatures inside images. These are interoperability recommendations, not additional ordering rules.
 
+### Random access
+
 Keep the normal ZIP central directory. A range-aware reader can fetch the archive tail over HTTP and request individual pages without waiting for earlier levels. Neither HTTP ranges nor a separate offset index are required for sequential delivery.
+
+For example, request `Range: bytes=-65536` and check for a valid partial response. If the end records identify directory bytes outside that response, fetch the missing bytes. Handle longer comments and ZIP64 records where applicable. If the server returns the whole archive instead, switch to sequential processing. Use a consistent representation across requests; do not combine ranges from different revisions.
+
+Writers should keep central entries in physical order and omit unnecessary comments and extra fields. A central entry points to a local header, not directly to its payload. Fetch through the byte before the next physical header (or the central directory for the last entry), then parse the local header and use the compressed size to locate the data. Extend the range across adjacent entries to fetch a page group. No pointer at the front of the archive needs updating after repacking.
+
+### Reader safety
 
 Treat partial content as untrusted. Enforce path and decompression limits, reject conflicting entries, and check the completed archive against its central directory. Do not automatically execute a book's scripts or build tools. Isolate any custom reading interface from privileged application APIs.
 
