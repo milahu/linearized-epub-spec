@@ -1,6 +1,6 @@
 # Linearized EPUB Specification
 
-`linearized-epub-spec` · Draft 0.1 · Independent EPUB 3.3 packaging profile
+`linearized-epub-spec` · Draft 0.2 · Independent EPUB 3.3 packaging profile
 
 Linearized EPUB puts the parts of a book that are useful first near the beginning of its ZIP archive. A sequential reader can start with the text, add illustrations as they arrive, and then display the original scanned pages. It need not wait for the source files or the ZIP central directory.
 
@@ -22,25 +22,31 @@ This abbreviated listing shows physical file order. The gaps between page number
 ```text
 mimetype
 META-INF/container.xml
+content.opf
 index.xhtml
 license.txt
 readme.md
-s/content.opf
 s/cover.avif
 s/nav.xhtml
 t/fulltext.xhtml
 t/style.css
-u/003-01.avif
-u/003-02.avif
-u/007-01.avif
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+u/007.1.avif
+u/007.xhtml
 w/001.avif
 w/001.xhtml
 w/002.avif
 w/002.xhtml
-w/003.avif
 w/003.xhtml
 w/007.avif
 w/007.xhtml
+w/203.avif
+w/203.xhtml
 x/allpages.xhtml
 z/bin/scan.py
 z/config.toml
@@ -59,24 +65,25 @@ Use the root only for the following entry points and the priority directories. K
 | --- | --- |
 | `mimetype` | Required EPUB identification file |
 | `META-INF/` | EPUB container files, including required `container.xml` |
+| `content.opf` | Package document for conventional EPUB readers |
 | `index.xhtml` | Optional entry point for a custom reader |
 | `license.txt` | Optional license notice |
 | `readme.md` | Optional human-readable introduction |
 
 The last three names are conventions of this profile, not W3C requirements. EPUB does not automatically launch `index.xhtml`. A client that recognizes it can offer it as a separate reading interface.
 
-A required document need not have a required filename. For example, the package document is required, but the name `content.opf` is not. Put it in `s/` and identify its actual path in `META-INF/container.xml`:
+A required document need not have a required filename. For example, the package document is required, but the name `content.opf` is not. Place it at the root, after the container files and before `index.xhtml`, and identify its actual path in `META-INF/container.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
-    <rootfile full-path="s/content.opf" media-type="application/oebps-package+xml"/>
+    <rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>
 ```
 
-With these paths, the root documents precede the package document. Keep them small: every byte in them delays package discovery for a sequential client. Likewise, `s/cover.avif` precedes `s/nav.xhtml`. If a large cover delays navigation, use a later path such as `s0/cover.avif` and update its references.
+Keep `s/cover.avif` before `s/nav.xhtml`. Compress the preview to roughly 100–500 kB; this is a target, not a minimum. Retain the high-quality front cover in the scan sequence, for example `w/203.avif` in a book with 200 numbered pages. The scan identifier follows the source sequence, not a fixed offset from the printed page count. The preview and full scan serve different purposes and are not duplicates.
 
 ## 4. Priority levels
 
@@ -84,11 +91,11 @@ Earlier paths have higher download priority. Use the following assignments for t
 
 | Level | Assignment | Examples |
 | --- | --- | --- |
-| `s/` | Package and startup resources | `content.opf`, `cover.avif`, `nav.xhtml` |
+| `s/` | Startup resources | `cover.avif`, `nav.xhtml` |
 | `t/` | Complete text and shared presentation | `fulltext.xhtml`, `style.css` |
-| `u/` | Illustrations extracted from the scanned pages | `003-01.avif`, `003-02.avif` |
+| `u/` | Illustrated pages and their images | `001.1.avif`, `001.avif`, `001.xhtml` |
 | `v/` | Reserved for future use | — |
-| `w/` | Original page images and fixed-layout documents | `003.avif`, `003.xhtml` |
+| `w/` | Original page images and fixed-layout documents | `001.avif`, `001.xhtml` |
 | `x/` | Views that depend on the complete page collection | `allpages.xhtml` |
 | `y/` | Reserved for future use | — |
 | `z/` | Source files and build environment | `bin/`, `data/`, `doc/`, `src/`, `tests/` |
@@ -101,10 +108,10 @@ Only the single-letter levels have fixed assignments or reservations. Authors ca
 
 ```text
 s/nav.xhtml
-s0/cover.avif
+s0/fonts.css
 s1/fonts/regular.woff2
 t/fulltext.xhtml
-u/003-01.avif
+u/001.1.avif
 u0/captions.xhtml
 w/001.avif
 x/allpages.xhtml
@@ -124,7 +131,17 @@ Leave `v/` and `y/` unassigned in this draft. Their reservation does not prohibi
 
 Make `t/fulltext.xhtml` readable without its illustrations. Include alternative text and reserve image dimensions where practical. The client can add images from `u/` without waiting for `w/`. Since `t/style.css` follows `t/fulltext.xhtml`, a client may initially show unstyled text. Put essential blocking styles earlier if necessary.
 
-Name extracted illustrations by page and position, such as `u/003-02.avif` for the second illustration on page 3. Use a consistent width for page numbers across the book: use `0001` through `1200` for a 1,200-page volume. Pair each original scan with the same basename as its XHTML document. Bytewise sorting then groups each page's resources together without a special rule.
+### Page identity and first use
+
+**The basename identifies the image; the directory identifies its download priority.** Use a consistent page width across the book (`0001` through `1200` for 1,200 pages). Reserve `003.avif` exclusively for the full scan of page 3. Every extracted, cropped or derived page image takes a second number, even when there is only one: `003.1.avif`. This convention applies to numbered page assets, not named previews such as `s/cover.avif`.
+
+Number extracts in reading order starting at 1. Prefer equal-width image numbers within each page when needed (`003.01.avif` through `003.12.avif`). This minor optimization preserves reading order during transfer; unpadded image numbers are allowed.
+
+Store an image once, with the earliest page group that needs it in physical download order. For example, `u/002.xhtml` can reuse `001.2.avif`. If the illustrated version needs the full scan `u/003.avif`, omit `w/003.avif` and reference `../u/003.avif` from `w/003.xhtml`. Otherwise keep the full scan in `w/`. To enumerate full scans, select numeric-only image stems in both directories and sort by numeric page identifier, not archive path.
+
+### Range coalescing
+
+The shared page prefix groups newly introduced images immediately before the page XHTML. A range client can fetch that group in one contiguous request, from its first local header through the end of the XHTML entry. Reused images may require separate requests on a cold cache. Prefer first-use placement over duplicating bytes to make every group self-contained.
 
 Place `x/allpages.xhtml` after the scans when its main value is a complete facsimile view. Unlike the full text, it may offer little without the page images. This layout deliberately favors the complete illustrated text over the first high-resolution scan.
 
@@ -132,11 +149,12 @@ Resolve references from the referring document, not the archive root:
 
 | From | Reference | Target |
 | --- | --- | --- |
-| `s/content.opf` | `../w/003.xhtml` | `w/003.xhtml` |
-| `t/fulltext.xhtml` | `../u/003-02.avif` | `u/003-02.avif` |
-| `w/003.xhtml` | `003.avif` | `w/003.avif` |
-| `w/003.xhtml` | `../t/style.css` | `t/style.css` |
-| `x/allpages.xhtml` | `../w/003.avif` | `w/003.avif` |
+| `content.opf` | `w/003.xhtml` | `w/003.xhtml` |
+| `t/fulltext.xhtml` | `../u/001.2.avif` | `u/001.2.avif` |
+| `u/002.xhtml` | `001.2.avif` | `u/001.2.avif` |
+| `w/001.xhtml` | `001.avif` | `w/001.avif` |
+| `w/003.xhtml` | `../u/003.avif` | `u/003.avif` |
+| `x/allpages.xhtml` | `../u/003.avif` | `u/003.avif` |
 
 ## 6. Repacking
 

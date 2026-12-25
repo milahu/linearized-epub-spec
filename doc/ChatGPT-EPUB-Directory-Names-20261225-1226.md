@@ -3450,6 +3450,1680 @@ The resulting README is approximately 1,700 words and is intended to be understa
 
 - [EPUB 3.3](https://www.w3.org/TR/epub-33/?utm_source=chatgpt.com)
 
+## Prompt:
+
+12/25/2026, 11:12:17 AM
+
+ok, we forgot to also optimize for random access. earlier you said
+
+> There are two complementary approaches worth optimizing for:
+>
+> - **Sequential streaming:** Start reading while downloading the archive from beginning to end, without seeking.
+> - **Random-access streaming:** Download individual resources from the archive using HTTP byte-range requests, without downloading the entire archive.
+>
+> I would optimize for **both simultaneously**, since their requirements are largely compatible.
+
+since ZIP files store the "Central directory" at the end of the file, clients with random access (example: HTTP byte range requests) can simply fetch this "Central directory" from the end of the ZIP file, and from there derive the file offsets of all content files, right? or is there anything we can do here to make this more efficient? maybe by storing the byte range of the "Central directory" somewhere at the start of the ZIP archive...?
+
+## Response:
+
+12/25/2026, 11:12:19 AM
+
+> **⁨Searched⁩ ⁨⁨2⁩ websites⁩**
+>
+> Worked for a few seconds
+
+Yes, exactly. ZIP already provides a rather efficient random-access index in the form of its **Central Directory (CD)**. In fact, I think your linearized EPUB specification can support both sequential and random-access streaming very efficiently without introducing any additional files, metadata or nonstandard ZIP structures.
+
+However, there are several optimizations worth considering, particularly for minimizing the number of HTTP round trips.
+
+The most interesting one, in my opinion, is that **we can make the exact byte ranges of individual files computable from the Central Directory alone**, without having to fetch their local file headers first.
+
+## 1. How random access works with ordinary ZIP archives
+
+A simplified ZIP archive has the following structure:
+
+``` text
+Offset 0
+┌──────────────────────────────────────┐
+│ Local File Header: mimetype          │
+│ File Data: mimetype                  │
+├──────────────────────────────────────┤
+│ Local File Header: container.xml     │
+│ File Data: container.xml             │
+├──────────────────────────────────────┤
+│ Local File Header: index.xhtml       │
+│ File Data: index.xhtml               │
+├──────────────────────────────────────┤
+│ ...                                  │
+├──────────────────────────────────────┤
+│ Local File Header: w/123.avif        │
+│ File Data: w/123.avif                │
+├──────────────────────────────────────┤
+│ Local File Header: w/123.xhtml       │
+│ File Data: w/123.xhtml               │
+├──────────────────────────────────────┤
+│ ...                                  │
+╞══════════════════════════════════════╡
+│ Central Directory (CD)               │
+│                                      │
+│   mimetype                           │
+│   META-INF/container.xml             │
+│   index.xhtml                        │
+│   ...                                │
+│   w/123.avif                         │
+│   w/123.xhtml                        │
+│   ...                                │
+├──────────────────────────────────────┤
+│ End of Central Directory (EOCD)      │
+└──────────────────────────────────────┘
+Offset EOF
+```
+
+The End of Central Directory record contains, among other things:
+
+| Field                          |         Size |
+|--------------------------------|-------------:|
+| Signature                      |      4 bytes |
+| Disk number                    |      2 bytes |
+| Disk containing start of CD    |      2 bytes |
+| Number of entries on this disk |      2 bytes |
+| Total number of entries        |      2 bytes |
+| Central Directory size         |      4 bytes |
+| Central Directory offset       |      4 bytes |
+| ZIP comment length             |      2 bytes |
+| ZIP comment                    |     Variable |
+| **Minimum total**              | **22 bytes** |
+
+These are the conventional ZIP32 structures. ZIP64 introduces additional records and larger fields. ([pkware.cachefly.net](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT))
+
+If we omit the ZIP archive comment, a random-access client can retrieve the EOCD with a single HTTP request:
+
+``` http
+GET /book.epub HTTP/1.1
+Range: bytes=-22
+```
+
+The server returns the last 22 bytes, from which the client obtains the exact offset and size of the Central Directory.
+
+Suppose the archive has the following properties:
+
+``` text
+Archive size:               200000000 bytes
+Central Directory offset:   199969978
+Central Directory size:         30000 bytes
+EOCD size:                         22 bytes
+```
+
+The client can now request:
+
+``` http
+GET /book.epub HTTP/1.1
+Range: bytes=199969978-199999977
+```
+
+After parsing those 30,000 bytes, the client knows the location of every local file header in the entire 200 MB EPUB.
+
+HTTP suffix ranges are particularly useful here because the client does not need to know the total archive size beforehand. A preliminary HTTP `HEAD` request is unnecessary. ([RFC Editor](https://www.rfc-editor.org/rfc/rfc9110.html))
+
+## 2. First optimization: prohibit ZIP archive comments
+
+I would consider making this a requirement of your specification.
+
+Ordinary ZIP archives support an archive comment of up to 65,535 bytes. Consequently, a generic ZIP reader cannot assume that the EOCD begins exactly 22 bytes before EOF.
+
+It may have to search backwards through the final:
+
+``` text
+65535 + 22 = 65557 bytes
+```
+
+of the archive.
+
+For a linearized EPUB, I see very little justification for supporting ZIP archive comments. You already have `readme.md` and the EPUB metadata for human-readable information.
+
+Therefore:
+
+> A Linearized EPUB SHOULD NOT contain a ZIP archive comment.
+
+Or even `MUST NOT`, if you want to guarantee a fixed EOCD location.
+
+This gives you a standard, fixed-position index pointer **at the end of the archive**, without inventing anything new.
+
+## 3. Second optimization: retrieve the EOCD and Central Directory simultaneously
+
+Instead of explicitly requesting the last 22 bytes, a client could simply request the last 64 KiB:
+
+``` http
+GET /book.epub HTTP/1.1
+Range: bytes=-65536
+```
+
+In many cases, this response will already contain the complete Central Directory and EOCD.
+
+``` text
+┌──────────────────────────────────────┐
+│                                      │
+│          200 MB EPUB archive         │
+│                                      │
+│                                      │
+├──────────────────────────────────────┤ ┐
+│ Tail of auxiliary source files       │ │
+├──────────────────────────────────────┤ │
+│ Central Directory                    │ │ 64 KiB
+├──────────────────────────────────────┤ │
+│ EOCD                                 │ │
+└──────────────────────────────────────┘ ┘
+```
+
+If the Central Directory is larger than expected, the client can retrieve just the missing preceding bytes in a second request.
+
+This approach requires:
+
+- One HTTP request in the common case.
+- Two HTTP requests for larger directories, assuming ordinary ZIP32.
+- No additional metadata.
+- No preliminary request to determine the archive size.
+- No changes to the ZIP format.
+
+The interesting question is therefore:
+
+**How small can we make the Central Directory?**
+
+## 4. Third optimization: minimize the Central Directory size
+
+Each conventional ZIP Central Directory entry requires a fixed 46-byte header, followed by three variable-length fields. ([pkware.cachefly.net](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT))
+
+``` text
+Central Directory entry size =
+    46
+    + filename length
+    + extra field length
+    + file comment length
+```
+
+This gives us another reason to use your single-character directory names.
+
+Assuming no extra fields or comments:
+
+| Filename                | Filename bytes | CD entry bytes |
+|-------------------------|---------------:|---------------:|
+| `OEBPS/images/001.avif` |             21 |             67 |
+| `OEBPS/001.xhtml`       |             15 |             61 |
+| `pages/001.avif`        |             14 |             60 |
+| `pages/001.xhtml`       |             15 |             61 |
+| `w/001.avif`            |             10 |             56 |
+| `w/001.xhtml`           |             11 |             57 |
+
+Your current naming convention requires only:
+
+``` text
+56 + 57 = 113 bytes per page
+```
+
+in the Central Directory.
+
+For a 243-page book:
+
+``` text
+243 × 113 = 27459 bytes
+```
+
+That is approximately **26.8 KiB for the complete page index**, excluding the other publication resources, extracted images and source files.
+
+### Estimated Central Directory sizes
+
+Assuming one XHTML and one AVIF per page, with page numbers padded to at least three digits:
+
+|  Pages | Page files | Page CD size | Fits in 64 KiB? |
+|-------:|-----------:|-------------:|:---------------:|
+|    100 |        200 |     11.0 KiB |       Yes       |
+|    243 |        486 |     26.8 KiB |       Yes       |
+|    500 |      1,000 |     55.2 KiB |       Yes       |
+|  1,000 |      2,000 |    110.4 KiB |       No        |
+|  2,000 |      4,000 |    222.7 KiB |       No        |
+|  5,000 |     10,000 |    559.6 KiB |       No        |
+| 10,000 |     20,000 |     1.09 MiB |       No        |
+
+These estimates exclude all non-page entries and assume minimally padded decimal filenames; uniform wider padding would increase them slightly.
+
+For your 243-page example, you would have approximately 37 KiB remaining within a 64 KiB tail request for all other directory entries.
+
+This makes the following optimizations particularly relevant:
+
+- Short filenames.
+- No explicit directory entries.
+- No per-file ZIP comments.
+- No unnecessary ZIP extra fields.
+- No archive comment.
+- No unnecessary ZIP64 structures.
+
+All of these also reduce the total archive size.
+
+## 5. Fourth optimization: eliminate the need to fetch local file headers
+
+This is arguably the most important optimization for random access.
+
+The Central Directory contains the following information for each entry:
+
+| Information              | Available in CD?  |
+|--------------------------|:-----------------:|
+| Filename                 |        Yes        |
+| Compression method       |        Yes        |
+| Compressed size          |        Yes        |
+| Uncompressed size        |        Yes        |
+| CRC-32                   |        Yes        |
+| Local file header offset |        Yes        |
+| Local filename length    | Not independently |
+| Local extra field length |      **No**       |
+| Exact file data offset   |      **No**       |
+
+The problem is that the Central Directory points to the beginning of the **Local File Header**, not directly to the file data.
+
+A Local File Header has this structure:
+
+``` text
+┌─────────────────────────────┐
+│ Fixed header       30 bytes │
+├─────────────────────────────┤
+│ Filename            N bytes │
+├─────────────────────────────┤
+│ Extra fields        M bytes │
+├─────────────────────────────┤
+│ File data           C bytes │
+└─────────────────────────────┘
+```
+
+Consequently:
+
+``` python
+data_offset = (
+    local_header_offset
+    + 30
+    + local_filename_length
+    + local_extra_field_length
+)
+```
+
+The local extra fields can differ from the Central Directory extra fields. A generic ZIP client cannot necessarily determine the exact data offset from the Central Directory alone. ([pkware.cachefly.net](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT))
+
+A naive random-access client might therefore require two HTTP requests per resource:
+
+``` text
+Request 1: Retrieve Local File Header.
+Request 2: Retrieve actual file data.
+```
+
+We can eliminate that uncertainty by requiring:
+
+> Local File Headers and their corresponding Central Directory entries MUST contain identical filename bytes.
+
+> Local File Headers MUST NOT contain extra fields, except where required by ZIP64 or another explicitly supported feature.
+
+For ordinary ZIP32 entries without extra fields, the calculation becomes trivial:
+
+``` python
+def data_offset(entry):
+    return (
+        entry.header_offset
+        + 30
+        + len(entry.filename.encode("utf-8"))
+    )
+```
+
+The client can now calculate the exact HTTP byte range:
+
+``` python
+def byte_range(entry):
+    start = data_offset(entry)
+    end = start + entry.compress_size - 1
+    return start, end
+```
+
+For example:
+
+``` text
+Filename:                w/123.avif
+Local header offset:     100000000
+Filename length:                10
+Local header size:              30
+Extra field length:              0
+Compressed size:            800000
+```
+
+Therefore:
+
+``` text
+Data start:              100000040
+Data end:                100800039
+```
+
+The client can directly request:
+
+``` http
+GET /book.epub HTTP/1.1
+Range: bytes=100000040-100800039
+```
+
+If the AVIF is stored using ZIP method `STORE`, the HTTP response body is already a complete AVIF file. No ZIP decompression or header stripping is needed.
+
+This could be particularly convenient for your custom JavaScript reader.
+
+There is one important qualification: a client should only assume this invariant for archives known to conform to the profile. For untrusted or ordinary EPUBs, it should validate the relevant headers and bounds or use the following approach.
+
+## 6. Fifth optimization: use the next file offset as the end boundary
+
+There is an alternative that is even more robust and does not require the absence of local extra fields.
+
+Suppose the Central Directory contains:
+
+| Filename      | Local header offset |
+|---------------|--------------------:|
+| `w/122.xhtml` |          99,990,000 |
+| `w/123.avif`  |         100,000,000 |
+| `w/123.xhtml` |         100,800,040 |
+| `w/124.avif`  |         100,805,000 |
+
+We can derive the complete physical extent of `w/123.avif` from the offset of the next entry:
+
+``` python
+start = current.header_offset
+end = following.header_offset - 1
+```
+
+The HTTP request becomes:
+
+``` http
+Range: bytes=100000000-100800039
+```
+
+The response includes the local header, filename, any extra fields, compressed data and possibly a data descriptor.
+
+The client parses the local header from the beginning of the response and extracts the file data. No additional HTTP request is necessary.
+
+For the last file, the Central Directory offset provides the upper boundary.
+
+This works for ordinary contiguous archives even when extra fields are present. A robust client should sort entries by their physical local header offsets, validate that the ranges are non-overlapping and use the Central Directory compressed sizes to extract the actual payload.
+
+In your particular archive, the additional bandwidth required for the local header is negligible:
+
+``` text
+w/123.avif:
+
+    Header:          30 bytes
+    Filename:        10 bytes
+    Image:       800000 bytes
+
+    Overhead:     0.005 %
+```
+
+For a general-purpose linearized EPUB reader, I would probably implement this method first.
+
+## 7. Sixth optimization: fetch an entire page with one HTTP request
+
+This is where your existing alphabetical sorting convention becomes particularly valuable for random access.
+
+Because these resources are physically adjacent:
+
+``` text
+w/122.avif
+w/122.xhtml
+w/123.avif
+w/123.xhtml
+w/124.avif
+w/124.xhtml
+```
+
+the client can fetch both resources associated with page 123 in a **single contiguous HTTP byte-range request**.
+
+``` python
+start = entries["w/123.avif"].header_offset
+end = entries["w/124.avif"].header_offset - 1
+```
+
+Using the preceding example:
+
+``` http
+Range: bytes=100000000-100804999
+```
+
+This retrieves:
+
+``` text
+┌───────────────────────────────┐
+│ Local Header: w/123.avif      │
+│ Image data                    │
+├───────────────────────────────┤
+│ Local Header: w/123.xhtml     │
+│ Compressed XHTML data         │
+└───────────────────────────────┘
+```
+
+The same technique works for fetching multiple consecutive pages.
+
+``` python
+# Fetch pages 123 through 127, inclusive.
+start = entries["w/123.avif"].header_offset
+end = entries["w/128.avif"].header_offset - 1
+```
+
+This is generally known as **range coalescing**.
+
+It is another strong argument against storing page images and XHTML documents in separate directories.
+
+| Directory structure                  | Contiguous ranges for one page |
+|--------------------------------------|-------------------------------:|
+| `images/123.avif`, `pages/123.xhtml` |                              2 |
+| `w/123.avif`, `w/123.xhtml`          |                              1 |
+| `w/123/1.avif`, `w/123/2.xhtml`      |                              1 |
+
+HTTP also supports multiple disjoint ranges in one request, but contiguous ranges are simpler to implement and avoid multipart response handling.
+
+Your existing directory structure therefore optimizes both sequential and random access simultaneously, without any further changes.
+
+## 8. Should we store the Central Directory offset at the beginning?
+
+Now to your original idea.
+
+You could introduce a small file such as:
+
+``` text
+META-INF/central-directory.txt
+```
+
+Containing:
+
+``` text
+199969978 30000
+```
+
+Or perhaps:
+
+``` json
+{
+  "offset": 199969978,
+  "size": 30000
+}
+```
+
+A random-access client could fetch the start of the archive, discover the Central Directory location and request it directly.
+
+However, I would advise against making this part of your specification.
+
+### It does not necessarily reduce the number of HTTP requests
+
+| Strategy | Requests to obtain complete CD |
+|----|---:|
+| Fetch last 22 bytes, then CD | 2 |
+| Fetch beginning containing CD pointer, then CD | 2 |
+| Fetch last 64 KiB, CD fits | **1** |
+| Fetch last 64 KiB, CD does not fit | 2 |
+
+A pointer at the beginning is not inherently better than a pointer at the end when the transport supports suffix ranges.
+
+### It introduces a dependency on the physical archive layout
+
+Consider your original design philosophy:
+
+> Authors choose paths. Packers sort paths.
+
+An explicit Central Directory pointer would break that separation.
+
+The pointer would depend on:
+
+- Compression methods.
+- Compression levels.
+- Compression implementation.
+- Filename lengths.
+- File contents.
+- Extra fields.
+- ZIP header sizes.
+- Physical entry ordering.
+
+An ordinary unpacking and repacking operation could silently invalidate the pointer, even if none of the publication's uncompressed file contents changed.
+
+The packer would have to understand the additional metadata and regenerate it. A fixed-width, uncompressed pointer could avoid circular size calculations, but it would still require special handling.
+
+**The existing EOCD is already precisely the pointer you are proposing, and every conforming ZIP packer automatically generates it.**
+
+I would take advantage of that rather than duplicate it.
+
+## 9. Seventh optimization: fetch the beginning and end in parallel
+
+For your particular EPUB format, I would recommend that a random-access client initially issue two independent HTTP requests in parallel:
+
+``` http
+Range: bytes=0-65535
+```
+
+``` http
+Range: bytes=-65536
+```
+
+This results in the following access pattern:
+
+``` text
+┌────────────────────────────────────┐ ┐
+│ mimetype                           │ │
+│ META-INF/container.xml             │ │
+│ index.xhtml                        │ │ First 64 KiB
+│ license.txt                        │ │
+│ readme.md                          │ │
+│ s/content.opf                      │ │
+├────────────────────────────────────┤ ┘
+│                                    │
+│                                    │
+│        Remaining publication       │
+│                                    │
+│             ~200 MB                │
+│                                    │
+│                                    │
+├────────────────────────────────────┤ ┐
+│                                    │ │
+│ Central Directory                  │ │ Last 64 KiB
+│ EOCD                               │ │
+└────────────────────────────────────┘ ┘
+```
+
+The boundaries above are illustrative; whether these resources actually fit depends on their compressed sizes.
+
+The client can then simultaneously:
+
+- Initialize the custom reader.
+- Parse the EPUB container metadata.
+- Parse the package document if available.
+- Build the resource-to-offset lookup table.
+- Determine which additional resources are needed.
+
+With HTTP/2 or HTTP/3, these requests can normally share a connection and run concurrently.
+
+Assuming both the bootstrap resources and Central Directory fit within their respective 64 KiB regions, the client can potentially begin fetching an arbitrary page after a single initial network round trip.
+
+### Illustrative latency comparison
+
+Assuming 100 ms round-trip latency, ignoring bandwidth, connection establishment, processing and rendering:
+
+| Strategy | Sequential network round trips | Latency |
+|----|---:|---:|
+| HEAD → EOCD → CD → local header → data | 5 | 500 ms |
+| EOCD → CD → local header → data | 4 | 400 ms |
+| EOCD → CD → complete page | 3 | 300 ms |
+| Tail → complete page | 2 | 200 ms |
+| Parallel head and tail → complete page | 2 | 200 ms |
+
+The last strategy additionally provides startup resources during the first round trip.
+
+For your 200 MB example, the initial 128 KiB represents approximately **0.066% of the archive**.
+
+## 10. Eighth optimization: preserve identical Central Directory ordering
+
+ZIP permits the Central Directory entries to appear in an order different from the corresponding local file records. ([pkware.cachefly.net](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT))
+
+I would explicitly recommend that linearized EPUBs preserve the same ordering in both places.
+
+``` text
+Local file order           Central Directory order
+────────────────────       ────────────────────────
+mimetype                   mimetype
+META-INF/container.xml     META-INF/container.xml
+index.xhtml                index.xhtml
+license.txt                license.txt
+readme.md                  readme.md
+s/content.opf              s/content.opf
+t/fulltext.xhtml           t/fulltext.xhtml
+u/001-01.avif              u/001-01.avif
+w/001.avif                 w/001.avif
+w/001.xhtml                w/001.xhtml
+w/002.avif                 w/002.avif
+w/002.xhtml                w/002.xhtml
+...                        ...
+```
+
+This provides several advantages:
+
+- No additional sorting is needed to determine physical file boundaries.
+- Directory entries for related resources are adjacent.
+- Physical offsets are monotonically increasing.
+- A client can easily determine contiguous ranges for entire priority levels.
+- Validation and debugging become simpler.
+- The archive remains deterministic.
+
+This is also the natural behavior of many ZIP-writing implementations.
+
+An interesting consequence of your naming scheme is that a client could derive a high-level byte-range map directly from the Central Directory:
+
+``` text
+/    0          -      19999
+s/   20000      -      79999
+t/   80000      -     399999
+u/   400000     -    9999999
+w/   10000000   -  194999999
+x/   195000000  -  196999999
+z/   197000000  -  199969977
+CD   199969978  -  199999977
+EOCD 199999978  -  199999999
+```
+
+These are hypothetical offsets.
+
+The client could then implement requests such as:
+
+``` text
+Download complete text representation.
+Download all extracted illustrations.
+Download pages 100-120.
+Download all supplementary XHTML.
+Download complete source tree.
+```
+
+Each of these could be satisfied by one contiguous byte-range request, assuming the relevant resources occupy a contiguous region.
+
+## 11. A particularly interesting problem: large source trees
+
+Your decision to include the complete source tree in `z/` has one disadvantage for random access that we have not previously considered.
+
+Even though the source files themselves are stored at the end of the publication, their Central Directory entries still contribute to the index that a random-access client might download.
+
+Imagine:
+
+| Resource category   | Files | Estimated CD size |
+|---------------------|------:|------------------:|
+| Metadata and reader |    15 |             1 KiB |
+| Extracted images    |   100 |             6 KiB |
+| Scanned pages       |   486 |            27 KiB |
+| Source tree         | 5,000 |           400 KiB |
+
+In this hypothetical example, approximately 92% of the Central Directory describes resources that are completely irrelevant to an ordinary reader.
+
+Furthermore, because the Central Directory follows your alphabetical ordering, a 64 KiB suffix request would retrieve predominantly source-file entries.
+
+There are three possible approaches.
+
+### A. Accept the overhead
+
+Even a 434 KiB Central Directory is small compared with a 200 MB EPUB.
+
+This is probably the best default for your use case.
+
+### B. Store the source tree as a nested archive
+
+``` text
+z/source.zip
+```
+
+Or:
+
+``` text
+z/source.tar
+```
+
+This would reduce thousands of Central Directory entries to one.
+
+However, it would undermine your goal of having an EPUB that is itself a directly editable source tree. I would not recommend it unless the source tree becomes extraordinarily large.
+
+### C. Retrieve only the beginning of the Central Directory
+
+This is where your deterministic directory ordering provides another benefit.
+
+A client can fetch the last 22 bytes, obtain the Central Directory offset and then request the **first** 64 KiB of the Central Directory instead of the last 64 KiB of the archive.
+
+``` python
+start = central_directory_offset
+end = min(
+    start + 65536,
+    start + central_directory_size,
+) - 1
+```
+
+This gives the client the directory entries for the high-priority publication resources first.
+
+Because the entries are alphabetically sorted, the client can stop reading directory entries when it reaches `z/`, provided that it does not need any source resources and trusts or verifies the ordering invariant.
+
+This is an elegant extension of your original idea:
+
+**The download priorities apply not only to the publication resources but also to their index entries.**
+
+A client can progressively download the Central Directory itself.
+
+## 12. What I would add to `linearized-epub-spec`
+
+I would introduce a new section titled **Random-access optimization**, with the following requirements and recommendations.
+
+| Requirement | Level | Purpose |
+|----|----|----|
+| Central Directory order matches physical file order | MUST | Predictable range calculation |
+| No ZIP archive comment | MUST NOT include | Fixed EOCD position |
+| No per-file ZIP comments | SHOULD NOT include | Smaller CD |
+| No explicit directory entries | SHOULD NOT include | Smaller CD |
+| Identical local and central filename bytes | MUST | Predictable data offsets |
+| No unnecessary local extra fields | SHOULD NOT include | Predictable data offsets |
+| No unnecessary central extra fields | SHOULD NOT include | Smaller CD |
+| No unnecessary ZIP64 structures | SHOULD NOT include | Simpler parsing |
+| No data descriptors when avoidable | SHOULD NOT include | Sequential parsing |
+| Physically contiguous related resources | SHOULD | Range coalescing |
+| Short resource paths | SHOULD | Smaller CD |
+| Additional physical-offset metadata | SHOULD NOT be required | Repacking independence |
+
+I would also introduce two **non-normative performance targets**:
+
+``` text
+Recommended bootstrap region:       64 KiB
+Recommended Central Directory
+and end records region:             64 KiB
+```
+
+These should not be hard limits. A legitimate 2,000-page book should not become nonconforming merely because its Central Directory exceeds 64 KiB.
+
+For HTTP distribution, I would separately recommend support for byte-range requests, `206 Partial Content` responses, stable strong ETags, an unmodified representation without additional HTTP content compression, and appropriate CORS headers for browser-based clients. Clients should verify `Content-Range`, handle servers that ignore range requests and avoid combining bytes from different archive versions.
+
+## 13. Overall conclusion
+
+I would **not store the Central Directory offset anywhere at the beginning of the EPUB**.
+
+Instead, I would optimize the existing ZIP structures so that a linearized EPUB has two independently useful entry points:
+
+``` text
+                 LINEARIZED EPUB
+
+Sequential access                      Random access
+        │                                    │
+        ▼                                    ▼
+┌─────────────────┐                 ┌─────────────────┐
+│ Beginning       │                 │ End             │
+│                 │                 │                 │
+│ Local headers   │                 │ EOCD            │
+│ Startup files   │                 │ Central Dir.    │
+└────────┬────────┘                 └────────┬────────┘
+         │                                   │
+         ▼                                   ▼
+ Progressive reading                Arbitrary resources
+ without seeking                    by byte range
+```
+
+The beginning of the archive is optimized for sequential consumption. The end of the archive already contains a standardized random-access index.
+
+Your alphabetical ordering scheme makes both mechanisms more efficient, particularly through resource locality, short filenames and predictable directory grouping.
+
+That gives you a rather attractive architectural principle for the specification:
+
+> **Linearized EPUB does not introduce a new index. It optimizes the placement of resources and the existing ZIP index for both sequential and random access.**
+
+All of this can be accomplished while retaining your original minimal packing algorithm and without introducing any metadata that becomes invalid when the EPUB is unpacked and repacked.
+
+The size and latency examples above are calculated estimates, not measurements of your actual archive. I have also kept this as a design proposal rather than modifying the existing `readme.md` before we settle the additional normative requirements.
+
+------------------------------------------------------------------------
+
+**Sources:**
+
+- [](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)
+- [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)
+
+## Prompt:
+
+12/25/2026, 11:34:56 AM
+
+``` plaintext
+┌────────────────────────────────────┐ ┐
+│ mimetype                           │ │
+│ META-INF/container.xml             │ │
+│ index.xhtml                        │ │ First 64 KiB
+│ license.txt                        │ │
+│ readme.md                          │ │
+│ s/content.opf                      │ │
+├────────────────────────────────────┤ ┘
+```
+
+i just noticed that the file "content.opf" should be sorted between "META-INF/container.xml" and "index.xhtml", because for an EPUB reader, the "content.opf" file has higher value than other files (index.xhtml, license.txt, readme.md, ...)
+
+as another micro-optimization, can we inline/embed content.opf into META-INF/container.xml? or does content.opf have to be a separate file? (currently, the META-INF/container.xml file is basically just a link to the content.opf file, and the content.opf contains all the metadata required to render the EPUB document)
+
+> This is generally known as range coalescing.
+
+yes, we should apply the same principle to the future "text and extracted images" files like
+
+    u/001.1.avif
+    u/001.2.avif
+    u/001.xhtml
+    u/002.xhtml
+    u/003.1.avif
+    u/003.xhtml
+
+in this example, the images u/001.1.avif and u/001.2.avif are needed to render the page u/001.xhtml. later pages like u/002.xhtml can re-use previous images like u/001.2.avif
+
+## Response:
+
+12/25/2026, 11:34:58 AM
+
+I agree with both changes. In particular, I would reconsider the requirement that the root directory contain only files with externally prescribed filenames. There is a good reason to make an exception for `content.opf`: it is the **primary entry point for conventional EPUB reading systems**.
+
+## 1. Can we embed `content.opf` into `META-INF/container.xml`?
+
+Unfortunately, **not while remaining a conforming EPUB 3 publication**.
+
+The EPUB Open Container Format (OCF) defines `META-INF/container.xml` as a container-level discovery mechanism. Its purpose is to identify the Package Document, which must exist as a separately addressable resource in the container.
+
+The conventional structure is:
+
+``` xml
+<?xml version="1.0" encoding="UTF-8"?>
+<container
+    version="1.0"
+    xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile
+        full-path="content.opf"
+        media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+```
+
+The `full-path` attribute identifies the location of the Package Document within the ZIP container. There is no standardized mechanism for embedding the Package Document directly inside the `rootfile` element.
+
+For example, the following would be a logical simplification, but is not valid EPUB:
+
+``` xml
+<container ...>
+  <rootfiles>
+    <rootfile>
+      <package ...>
+        <metadata>...</metadata>
+        <manifest>...</manifest>
+        <spine>...</spine>
+      </package>
+    </rootfile>
+  </rootfiles>
+</container>
+```
+
+Neither XML inclusion, a `data:` URL nor a fragment identifier pointing into `container.xml` provides a conforming workaround.
+
+See the W3C EPUB 3.3 specification:
+
+- [OCF abstract container](https://www.w3.org/TR/epub-33/?utm_source=chatgpt.com#sec-ocf-abstract-container)
+- [Package document](https://www.w3.org/TR/epub-33/?utm_source=chatgpt.com#sec-package-doc)
+
+Historically, this separation also makes sense because OCF was designed to accommodate multiple rootfiles and publication representations within a single container.
+
+Although, from the perspective of a single-rendition EPUB, I agree that `container.xml` is a rather redundant level of indirection.
+
+## 2. How much would we actually save by eliminating `container.xml`?
+
+We can minimize the file itself by removing the XML declaration, indentation, line breaks and unnecessary whitespace:
+
+``` xml
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
+```
+
+The resulting overhead is approximately:
+
+| Component                             |           Size |
+|---------------------------------------|---------------:|
+| Uncompressed XML                      |     ~195 bytes |
+| DEFLATE-compressed XML                |     ~145 bytes |
+| Local file header                     |       30 bytes |
+| Local filename                        |       22 bytes |
+| Central Directory header              |       46 bytes |
+| Central Directory filename            |       22 bytes |
+| **Total compressed archive overhead** | **~265 bytes** |
+
+The storage overhead is negligible. The more interesting optimization is avoiding an additional HTTP round trip caused by the indirection.
+
+And we can achieve that without eliminating `container.xml`.
+
+## 3. Make `content.opf` the third ZIP entry
+
+I would now recommend the following physical ordering:
+
+``` text
+mimetype
+META-INF/container.xml
+content.opf
+index.xhtml
+license.txt
+readme.md
+s/cover.avif
+s/nav.xhtml
+t/fulltext.xhtml
+t/style.css
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.1.avif
+u/003.xhtml
+...
+w/001.avif
+w/001.xhtml
+...
+x/allpages.xhtml
+z/...
+```
+
+This gives us a beautifully simple bootstrap sequence:
+
+``` text
+┌──────────────────────────────────────┐
+│ mimetype                             │ EPUB identification
+├──────────────────────────────────────┤
+│ META-INF/container.xml               │ Package discovery
+├──────────────────────────────────────┤
+│ content.opf                          │ Publication metadata
+│                                      │ Resource manifest
+│                                      │ Reading order
+├──────────────────────────────────────┤
+│ index.xhtml                          │ Custom reader
+├──────────────────────────────────────┤
+│ license.txt                          │ License
+├──────────────────────────────────────┤
+│ readme.md                            │ Documentation
+├──────────────────────────────────────┤
+│ s/...                                │ Startup resources
+├──────────────────────────────────────┤
+│ ...                                  │
+```
+
+All three initial files can be retrieved using a single contiguous HTTP range request, provided the requested range is sufficiently large.
+
+This effectively eliminates the network cost of the `container.xml` indirection while preserving compatibility.
+
+### A particularly nice property
+
+For a minimal linearized EPUB without extra ZIP fields or data descriptors, the second local file header has a predictable offset:
+
+``` text
+Local header:       30 bytes
+Filename mimetype:   8 bytes
+Mimetype data:      20 bytes
+────────────────────────────
+Total:              58 bytes
+```
+
+Consequently:
+
+``` text
+Offset 0:    mimetype local file header
+Offset 38:   application/epub+zip
+Offset 58:   META-INF/container.xml local file header
+Offset 110:  META-INF/container.xml compressed data
+```
+
+If the compressed `container.xml` has a size of `C` bytes, then:
+
+``` python
+opf_header_offset = 110 + C
+opf_data_offset = 110 + C + 30 + 11
+```
+
+Or simply:
+
+``` python
+opf_data_offset = 151 + C
+```
+
+With approximately 145 bytes of compressed XML, the Package Document would begin at approximately **byte offset 296**.
+
+In other words, the actual publication metadata could begin within the first 300 bytes of the EPUB archive.
+
+These offsets assume the particular filenames and minimal headers described above; clients should still parse the headers rather than rely on hardcoded offsets.
+
+## 4. An alternative: use `book.opf` instead of `content.opf`
+
+Since you are interested in short filenames, there are several alternatives that naturally sort between `META-INF/container.xml` and `index.xhtml`.
+
+| Filename      | Bytes | Meaning               |
+|---------------|------:|-----------------------|
+| `a.opf`       |     5 | First alphabetically  |
+| `b.opf`       |     5 | Book                  |
+| `c.opf`       |     5 | Content               |
+| `book.opf`    |     8 | Book                  |
+| `epub.opf`    |     8 | EPUB                  |
+| `index.opf`   |     9 | Publication index     |
+| `content.opf` |    11 | Conventional filename |
+
+Interestingly, even `index.opf` satisfies your sorting requirement:
+
+``` console
+$ printf '%s\n' META-INF index.xhtml index.opf readme.md license.txt | LC_ALL=C sort
+META-INF
+index.opf
+index.xhtml
+license.txt
+readme.md
+```
+
+This gives you a particularly elegant pair of filenames:
+
+``` text
+index.opf      # Entry point for conventional EPUB readers
+index.xhtml    # Entry point for custom web-based readers
+```
+
+I actually find **`index.opf` quite attractive for your specification**.
+
+It also fits your original requirement that the root directory should contain only index files and conventional entry points.
+
+``` text
+META-INF/
+index.opf
+index.xhtml
+license.txt
+mimetype
+readme.md
+```
+
+However, there is one potential compatibility consideration: although conforming EPUB readers must discover the Package Document through `container.xml`, some third-party scripts and poorly implemented readers might assume the conventional filename `content.opf`.
+
+I would therefore shortlist:
+
+``` text
+content.opf    # Conventional
+index.opf      # Semantically consistent
+```
+
+My preference for a new specification would be `index.opf`, while retaining support for either filename.
+
+## 5. Applying range coalescing to illustrated text
+
+Your proposed layout is exactly the same optimization we discussed for scanned pages, generalized to a variable number of dependent resources.
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.1.avif
+u/003.xhtml
+```
+
+This creates naturally contiguous resource groups:
+
+``` text
+┌──────────────────────────────────────┐
+│ u/001.1.avif                         │ ┐
+├──────────────────────────────────────┤ │
+│ u/001.2.avif                         │ │ Illustrated page 1
+├──────────────────────────────────────┤ │
+│ u/001.xhtml                          │ ┘
+├──────────────────────────────────────┤
+│ u/002.xhtml                          │   Illustrated page 2
+├──────────────────────────────────────┤
+│ u/003.1.avif                         │ ┐
+├──────────────────────────────────────┤ │ Illustrated page 3
+│ u/003.xhtml                          │ ┘
+└──────────────────────────────────────┘
+```
+
+The client can fetch an illustrated page and all its newly introduced images using a single HTTP range request.
+
+This works regardless of whether a page contains zero, one or twenty illustrations.
+
+| Page | New images | Local resources | Contiguous ranges |
+|------|-----------:|----------------:|------------------:|
+| 001  |          2 |               3 |                 1 |
+| 002  |          0 |               1 |                 1 |
+| 003  |          1 |               2 |                 1 |
+
+The important qualification is that reused images from earlier pages must already be cached or fetched separately.
+
+## 6. Generalize this as a first-use placement rule
+
+I think your observation about image reuse deserves its own design principle in `linearized-epub-spec`.
+
+Consider the following dependency graph:
+
+``` text
+u/001.xhtml
+├── u/001.1.avif
+└── u/001.2.avif
+
+u/002.xhtml
+└── u/001.2.avif
+
+u/003.xhtml
+├── u/001.2.avif
+└── u/003.1.avif
+```
+
+We can preserve sequential streaming and avoid redundant storage by assigning each shared resource to the first document that requires it.
+
+I would call this **first-use placement**:
+
+> A shared resource SHOULD be stored together with the earliest document in reading order that requires it. Subsequent documents SHOULD reference the existing resource rather than duplicate it.
+
+This gives you several desirable properties:
+
+- No duplication of identical images.
+- No forward dependencies for images within the illustrated-page sequence.
+- Immediate rendering once a page document has been received, assuming its other dependencies are available.
+- Natural resource locality.
+- Efficient sequential reading.
+- Efficient random access when resources are cached.
+- No additional dependency manifest.
+
+For example:
+
+``` html
+<!-- u/001.xhtml -->
+<p>Some introductory text.</p>
+<img src="001.1.avif" alt="..." />
+<img src="001.2.avif" alt="..." />
+```
+
+``` html
+<!-- u/002.xhtml -->
+<p>As illustrated on the preceding page:</p>
+<img src="001.2.avif" alt="..." />
+```
+
+``` html
+<!-- u/003.xhtml -->
+<img src="001.2.avif" alt="..." />
+<img src="003.1.avif" alt="..." />
+```
+
+A sequential client never has to wait for an image stored on a later page.
+
+A random-access client jumping directly to page 3, with an empty cache, needs two disjoint ranges:
+
+``` text
+Range A: u/001.2.avif
+Range B: u/003.1.avif + u/003.xhtml
+```
+
+That is a reasonable trade-off between storage efficiency and random-access performance.
+
+You cannot guarantee both perfect deduplication and one-range cold-cache access to every arbitrary page when resources are shared across nonadjacent pages.
+
+## 7. A further advantage of putting images before XHTML
+
+Previously, we discussed whether it would be preferable to place XHTML before or after its corresponding images.
+
+Your new example makes me favor **images first, XHTML last** more strongly.
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+```
+
+A sequential client can interpret the arrival of `u/001.xhtml` as the completion of the page's local resource group.
+
+Conceptually:
+
+``` python
+for entry in stream:
+    if entry.is_image():
+        cache_image(entry)
+
+    elif entry.is_page_document():
+        render_page(entry)
+```
+
+The document acts as a natural **end-of-group marker**.
+
+This also works for pages without images:
+
+``` text
+u/002.xhtml
+```
+
+And for your original scanned pages:
+
+``` text
+w/001.avif
+w/001.xhtml
+```
+
+No explicit group delimiters, resource counts or additional metadata are necessary.
+
+## 8. Filename sorting for multiple extracted images
+
+There is one small detail to consider with your proposed filenames.
+
+``` console
+$ printf '%s\n' u/001.{1,2,3,10}.avif u/001.xhtml | LC_ALL=C sort
+u/001.1.avif
+u/001.10.avif
+u/001.2.avif
+u/001.3.avif
+u/001.xhtml
+```
+
+This does not prevent range coalescing, since all the images are still contiguous and precede the XHTML.
+
+However, if you also want the individual images to arrive in their natural reading order, you could use zero-padding:
+
+``` text
+u/001.01.avif
+u/001.02.avif
+u/001.03.avif
+u/001.10.avif
+u/001.xhtml
+```
+
+An interesting micro-optimization would be to determine the required padding **independently for each page**.
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+
+u/002.xhtml
+
+u/003.01.avif
+u/003.02.avif
+...
+u/003.15.avif
+u/003.xhtml
+```
+
+``` python
+width = len(str(number_of_images))
+
+filename = f"{page_number:03d}.{image_number:0{width}d}.avif"
+```
+
+Unlike page-number padding, image-number padding does not need to be consistent across the entire publication, because the page number is already the primary sorting key.
+
+The downside is that adding a tenth image would rename the preceding nine images and potentially require updating references on subsequent pages.
+
+Given your emphasis on minimalism, I would probably retain your original unpadded image numbers unless the individual image arrival order becomes important.
+
+## 9. Another micro-optimization: omit the image number for single-image pages
+
+You could generalize the naming convention further:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+```
+
+Now both publication representations use the same filename convention:
+
+``` text
+u/003.avif
+u/003.xhtml
+
+w/003.avif
+w/003.xhtml
+```
+
+| Number of images | Filenames                                             |
+|-----------------:|-------------------------------------------------------|
+|                0 | `001.xhtml`                                           |
+|                1 | `001.avif`, `001.xhtml`                               |
+|                2 | `001.1.avif`, `001.2.avif`, `001.xhtml`               |
+|                3 | `001.1.avif`, `001.2.avif`, `001.3.avif`, `001.xhtml` |
+
+However, I slightly prefer always including the image number for extracted images. This distinguishes extracted illustrations from complete scanned pages and avoids renaming the first extracted image when a second image is added.
+
+## 10. The resulting directory structure
+
+Your revised design now has a particularly interesting symmetry between `u/` and `w/`.
+
+| Directory | Representation            | Resource grouping |
+|-----------|---------------------------|-------------------|
+| `/`       | Publication entry points  | Global            |
+| `s/`      | Startup resources         | Global            |
+| `t/`      | Complete text             | Whole book        |
+| `u/`      | Illustrated text          | Page-local        |
+| `v/`      | Reserved                  | \-                |
+| `w/`      | Original scanned pages    | Page-local        |
+| `x/`      | Aggregate representations | Whole book        |
+| `y/`      | Reserved                  | \-                |
+| `z/`      | Source files              | Project           |
+
+I would now propose the following example for the README:
+
+``` text
+mimetype
+META-INF/container.xml
+index.opf
+index.xhtml
+license.txt
+readme.md
+
+s/cover.avif
+s/nav.xhtml
+
+t/fulltext.xhtml
+t/style.css
+
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.1.avif
+u/003.xhtml
+...
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.avif
+w/003.xhtml
+...
+
+x/allpages.xhtml
+
+z/bin/...
+z/config.toml
+z/data/...
+z/doc/...
+z/scripts/...
+z/src/...
+z/tests/...
+```
+
+One further consideration: if `t/style.css` is necessary to render `t/fulltext.xhtml`, it might be preferable to move it to `s/style.css`, or rename it to `t/book.css`, so it arrives before the full text.
+
+Similarly, `s/cover.avif` might delay `s/nav.xhtml` if the cover is especially large. You could use `s/toc.xhtml` and `s0/cover.avif` if navigation should have a higher priority.
+
+## 11. Two distinct optimization dimensions
+
+I think the specification is now developing two complementary design principles that should be documented separately.
+
+|  | Sequential streaming | Random-access streaming |
+|----|----|----|
+| Primary objective | Minimize bytes before useful content | Minimize requests and transferred bytes |
+| Global resource ordering | Download priorities | Contiguous priority ranges |
+| Local resource ordering | Dependencies before documents | Range coalescing |
+| Shared resources | First-use placement | Cache reuse |
+| Short filenames | Smaller local headers | Smaller Central Directory |
+| Deterministic sorting | Predictable arrival order | Predictable physical locality |
+| Package Document placement | Early publication discovery | Bootstrap range coalescing |
+
+The first principle is **global download priority**, encoded by directory names.
+
+The second principle is **local resource affinity**, encoded by filename prefixes.
+
+For example:
+
+``` text
+u/003.1.avif
+│ └─┬─┘
+│   └──── Local resource affinity
+│
+└──────── Global download priority
+```
+
+Both properties emerge from exactly the same ordinary bytewise lexicographical sorting algorithm.
+
+That is probably the most compelling aspect of your proposed specification: **the directory component determines when a representation becomes available, and the filename component determines which resources can be retrieved together.**
+
+Neither optimization requires the ZIP packer to understand EPUB, XHTML, image dependencies, reading order or even the concept of a page.
+
+I would retain the separate `container.xml`, move the Package Document to the root, and seriously consider `index.opf` as its conventional filename for this profile. The XML size estimates above are approximate, and I have not independently revalidated the W3C text or tested the proposed layout against an actual EPUB reader in this turn.
+
+## Prompt:
+
+12/25/2026, 12:02:16 PM
+
+# Response annotations:
+
+<response-annotations>
+[{"id":"e52f413b-63ab-4485-9e25-1c2774855356","text":"9. Another micro-optimization: omit the image number for single-image pages","source":{"contentOffsets":{"startOffset":12248,"endOffset":12323},"bodyOffsets":{"startOffset":12029,"endOffset":12104},"messageId":"0b2c33b5-e28f-432e-be36-7eb71a271e56","startOffset":12260,"endOffset":12335}}]
+</response-annotations>
+
+## My request:
+
+yeah... no... this should only apply if this "single image" is the "full page image", because "003.avif" should always mean "the full page image of page 3", and all extracted/cropped/derived images should be numberd like "003.1.avif"
+
+also here, we should apply the "first-use placement": if an actual "full page image" is stored in the "u" directory (example: "u/003.avif"), then it should ne be stored again in the "w" directory (example: "w/003.avif"), but instead, the HTML file in the "w" directory (example: "w/003.xhtml") should use the image file from the "u" directory (example: "../u/003.avif"). (this makes processing all full page image files a bit more complex, but well... optimizing for linear read access has higher priority)
+
+> 4\. An alternative: use book.opf instead of content.opf
+
+"index.opf" is ugly, because it is too easy to confuse with "index.xhtml", so lets just use "content.opf"
+
+> 8\. Filename sorting for multiple extracted images
+
+yes, the "linearized EPUB spec" should recommend zero-padding these image numbers, so the images are loaded in reading order, but this is rather "low priority", because usually, extracted images are small enough to load fast enough so this makes almost no difference, so this is really just a micro-optimization
+
+> s/cover.avif might delay s/nav.xhtml if the cover is especially large
+
+no, the spec should recommend to compress the cover image, so it takes only about 100 to 500 KB. a high-resolution high-quality (front) cover image is stored at "w/203.avif" for a book with 200 pages
+
+## Response:
+
+12/25/2026, 12:02:18 PM
+
+> **Updated README documentation structure after reviewing data files and sections**
+>
+> **Listing Data Files and Readme**
+>
+> Worked for 48s
+
+That distinction makes the naming scheme considerably more useful. The filename should describe **what a resource is**, independently of where it is stored.
+
+I have incorporated your latest decisions into the specification.
+
+[Download readme.md — Linearized EPUB Specification, Draft 0.2](sandbox:/mnt/data/readme-0.2.md)
+
+## 1. Resource identity versus download priority
+
+We now have three independent pieces of information encoded in a resource path:
+
+``` text
+u/003.2.avif
+│ └─┬─┘ │
+│   │   └── Extracted image number
+│   └────── Original page number
+└────────── Download priority
+```
+
+More precisely:
+
+| Filename     | Meaning                          |
+|--------------|----------------------------------|
+| `003.avif`   | Full page image of page 3        |
+| `003.1.avif` | First extracted image of page 3  |
+| `003.2.avif` | Second extracted image of page 3 |
+| `003.xhtml`  | HTML representation of page 3    |
+
+The directory determines the representation or download priority, but does not change the meaning of the image basename.
+
+This is a much stronger invariant than my previous suggestion to omit the image number for single-image pages.
+
+## 2. First-use placement across representations
+
+Your example introduces an important extension of first-use placement: it applies not only to resources shared between pages, but also to resources shared between **different representations of the same publication**.
+
+For example, consider a book where page 3 consists entirely of a photograph, without any meaningful textual content.
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+```
+
+The corresponding references would be:
+
+| Document           | Image reference |
+|--------------------|-----------------|
+| `u/001.xhtml`      | `001.1.avif`    |
+| `u/001.xhtml`      | `001.2.avif`    |
+| `u/002.xhtml`      | `001.2.avif`    |
+| `u/003.xhtml`      | `003.avif`      |
+| `w/001.xhtml`      | `001.avif`      |
+| `w/002.xhtml`      | `002.avif`      |
+| `w/003.xhtml`      | `../u/003.avif` |
+| `x/allpages.xhtml` | `../u/003.avif` |
+
+There is deliberately no `w/003.avif`.
+
+This establishes a clear hierarchy of optimization objectives:
+
+1.  Sequential accessibility.
+2.  Avoidance of redundant resources.
+3.  Random-access resource locality.
+4.  Convenience of filesystem processing.
+
+In particular, we should not duplicate an 800 KB image merely to save a potential additional HTTP request or simplify a filesystem glob.
+
+## 3. Processing all full page images
+
+Fortunately, the additional complexity of finding all full page images is quite small because of your strict naming convention.
+
+For example, in Python:
+
+``` python
+from pathlib import Path
+import re
+
+def full_page_images(root: Path):
+    images = (
+        path
+        for directory in ("u", "w")
+        for path in (root / directory).glob("*.avif")
+        if re.fullmatch(r"[0-9]+", path.stem)
+    )
+
+    return sorted(images, key=lambda p: int(p.stem))
+```
+
+Or in a shell, assuming the established filename conventions:
+
+``` bash
+find u w -type f |
+    grep -E '^[uw]/[0-9]+\.avif$' |
+    LC_ALL=C sort -t/ -k2,2
+```
+
+The nice thing is that neither implementation needs to parse XHTML, OPF or any additional metadata.
+
+You could also implement a validation rule that prohibits duplicate full page image identifiers across `u/` and `w/`.
+
+## 4. Zero-padding extracted image numbers
+
+I have documented zero-padding as a recommendation rather than a conformance requirement.
+
+``` text
+u/003.01.avif
+u/003.02.avif
+...
+u/003.09.avif
+u/003.10.avif
+u/003.11.avif
+u/003.xhtml
+```
+
+The distinction between the two types of padding is important:
+
+| Number | Padding importance | Reason |
+|----|----|----|
+| Page number | High | Preserves sequential page order |
+| Extracted image number | Low | Preserves reading order within a page |
+
+Even without zero-padding the extracted image numbers, range coalescing continues to work correctly. Only the arrival order of the individual images within the group changes.
+
+## 5. Low-resolution and high-resolution cover images
+
+I have retained your proposed filenames and ordering:
+
+``` text
+s/cover.avif
+s/nav.xhtml
+...
+w/203.avif
+w/203.xhtml
+```
+
+For the example of a book with 200 printed pages:
+
+| Resource | Purpose | Recommended size |
+|----|----|---:|
+| `s/cover.avif` | Early cover preview, library thumbnail, identification | 100–500 KB |
+| `w/203.avif` | High-quality reproduction of the original front cover | As required |
+| `w/203.xhtml` | Fixed-layout representation of the front cover | As required |
+
+These are intentionally different resources, so storing both does not violate the first-use placement principle.
+
+The smaller cover also has an important use case beyond streaming: ebook library applications that extract cover images for hundreds or thousands of books should not have to decode unnecessarily large, high-resolution scans just to generate thumbnails.
+
+There is, however, an implication for our previously discussed 64 KiB bootstrap target. We should distinguish between the metadata bootstrap and the complete startup resource group.
+
+| Region                                     |             Suggested target |
+|--------------------------------------------|-----------------------------:|
+| `mimetype`, `container.xml`, `content.opf` | First 64 KiB where practical |
+| Custom reader and root documents           |        As small as practical |
+| Cover preview                              |                   100–500 KB |
+| Entire startup resource group              |               No fixed limit |
+
+We should not expect `s/nav.xhtml` to fit within the initial 64 KiB when the cover precedes it.
+
+## 6. Updated reference directory structure
+
+The README now uses the following overall structure:
+
+``` text
+mimetype
+META-INF/container.xml
+content.opf
+index.xhtml
+license.txt
+readme.md
+
+s/cover.avif
+s/nav.xhtml
+
+t/fulltext.xhtml
+t/style.css
+
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+u/007.1.avif
+u/007.xhtml
+...
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+w/007.avif
+w/007.xhtml
+...
+w/203.avif
+w/203.xhtml
+
+x/allpages.xhtml
+
+z/bin/...
+z/config.toml
+z/doc/...
+z/src/...
+z/tests/...
+```
+
+The blank lines are for readability only. I have retained `v/` and `y/` as reserved namespaces and used `content.opf` exclusively.
+
+I also bumped the draft version from 0.1 to 0.2, preserved the original README separately, and programmatically verified the bytewise ordering of the example listing. I have not tested it against an actual EPUB archive or EPUB reading system.
+
+The central principle I added to the revised specification is:
+
+> **The basename identifies the image; the directory identifies its download priority.**
+
+Together with the original principle, *Authors choose paths. Packers sort paths.*, this gives the specification a consistent separation between resource identity, resource placement and archive generation.
+
 ------------------------------------------------------------------------
 
 Powered by [ChatGPT Exporter](https://www.chatgptexporter.com)
