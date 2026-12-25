@@ -1,6 +1,6 @@
 # Linearized EPUB Specification
 
-`linearized-epub-spec` · Draft 0.3 · Independent EPUB 3.3 packaging profile
+`linearized-epub-spec` · Draft 0.4 · Independent EPUB 3.3 packaging profile
 
 Linearized EPUB puts the parts of a book that are useful first near the beginning of its ZIP archive. A sequential reader can start with the text, add illustrations as they arrive, and then display the original scanned pages. It need not wait for the source files or the ZIP central directory.
 
@@ -34,6 +34,8 @@ s/cover.avif
 s/nav.xhtml
 shell.nix
 t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
 t/style.css
 u/001.1.avif
 u/001.2.avif
@@ -101,10 +103,10 @@ Earlier paths have higher download priority. Use the following assignments for t
 | Level | Assignment | Examples |
 | --- | --- | --- |
 | `s/` | Startup resources | `cover.avif`, `nav.xhtml` |
-| `t/` | Complete text and shared presentation | `fulltext.xhtml`, `style.css` |
-| `u/` | Illustrated pages and their images | `001.1.avif`, `001.avif`, `001.xhtml` |
+| `t/` | Whole-book plain text and shared styles | `fulltext.xhtml`, `style.css` |
+| `u/` | Rich pages and their images | `001.1.avif`, `001.avif`, `001.xhtml` |
 | `v/` | Reserved for future use | — |
-| `w/` | Original page images and fixed-layout documents | `001.avif`, `001.xhtml` |
+| `w/` | Full pages: canonical XHTML and full page images | `001.avif`, `001.xhtml` |
 | `x/` | Views that depend on the complete page collection | `allpages.xhtml` |
 | `y/` | Reserved for future use | — |
 | `z/` | Source files and build environment | `bin/`, `data/`, `doc/`, `src/`, `tests/` |
@@ -138,7 +140,37 @@ Leave `v/` and `y/` unassigned in this draft. Their reservation does not prohibi
 
 **Choose the earliest useful representation.** A 200 MB scan takes about 27 minutes to transfer at 1 Mbit/s. If the text and all its essential dependencies end within the first 500 kB, a sequential client can have them in about four seconds at the same ideal throughput. These numbers illustrate a design target, not a guarantee.
 
-Make `t/fulltext.xhtml` readable without its illustrations. Include alternative text and reserve image dimensions where practical. The client can add images from `u/` without waiting for `w/`. Since `t/style.css` follows `t/fulltext.xhtml`, a client may initially show unstyled text. Put essential blocking styles earlier if necessary.
+### Three representations of a scanned book
+
+**Edit full pages; deliver plain text first.** In this workflow, “full” means that the page retains the information needed to generate the other representations, not just that it looks like the printed page. The hierarchy concerns recoverable information, not literal subsets of XHTML or a guarantee about compressed sizes. Other publications can use the ordering rules without adopting this workflow.
+
+| Download order | Unit | Information retained |
+| --- | --- | --- |
+| `t/` Plain text | One file per whole-book variant | Text with selected physical boundaries, no images or visual formatting |
+| `u/` Rich pages | One XHTML file per printed page | Text, original line breaks, semantic markup and illustrations, without absolute word positions |
+| `w/` Full pages | One XHTML file per printed page | All rich page information plus the full page image, extraction metadata and spatially aligned transparent text |
+
+Generate in the opposite direction: full pages supply rich pages, which in turn supply plain text. A generator may produce both directly from the same canonical data. Preserve reading order and editorial decisions through every stage that needs them. For example, identify running headers **before** stripping semantic markup; the raw plain text alone cannot reliably distinguish them from chapter headings.
+
+### Whole-book plain text
+
+“Plain text” describes the content, not the media type. Each variant is a separate, image-free XHTML document usable without JavaScript. Keep the unjoined version for proofreading: both line joining and page joining can introduce errors.
+
+| File | Physical line breaks | Physical page breaks | Typical use |
+| --- | --- | --- | --- |
+| `t/fulltext.xhtml` | Keep | Keep | Compare OCR with the scan, including running matter |
+| `t/joinedlines.xhtml` | Join | Keep | Search across lines while retaining printed page boundaries |
+| `t/joinedpages.xhtml` | Join | Join | Continuous reading and text-to-speech |
+
+Join physical wraps, not intentional breaks in paragraphs or verse. Distinguish discretionary hyphens from permanent ones. For continuous text, omit identified running headers, footers and page numbers, then reconnect passages that continue across pages. Keep genuine headings and footnotes. A page anchor may preserve navigation without imposing a visible break.
+
+### Rich pages and progressive display
+
+Store only the original-line-break version of each rich page. Optional JavaScript can join lines at display time using the recorded break and hyphen decisions. Do not require scripts for the original view or store a second joined XHTML file per page. Provide alternative text for illustrations and reserve image dimensions where practical.
+
+A sequential reader can display `u/001.xhtml` as soon as its dependencies arrive. If the reader requested the full page, use that rich page as a temporary preview, then switch to `w/001.xhtml` when its image and positioning styles are ready. Match page identifiers, not printed page labels. Neither operation requires the end of the archive. A range client can instead fetch the full page directly.
+
+Every extra byte in `t/` delays the first rich page, and the entire `u/` region precedes the first full page document. Measure both milestones. Since `t/style.css` follows the plain text documents, keep them readable without it or place essential styles earlier.
 
 ### Page identity and first use
 
@@ -146,20 +178,20 @@ Make `t/fulltext.xhtml` readable without its illustrations. Include alternative 
 
 Number extracts in reading order starting at 1. Prefer equal-width image numbers within each page when needed (`003.01.avif` through `003.12.avif`). This minor optimization preserves reading order during transfer; unpadded image numbers are allowed.
 
-Store an image once, with the earliest page group that needs it in physical download order. For example, `u/002.xhtml` can reuse `001.2.avif`. If the illustrated version needs the full scan `u/003.avif`, omit `w/003.avif` and reference `../u/003.avif` from `w/003.xhtml`. Otherwise keep the full scan in `w/`. To enumerate full scans, select numeric-only image stems in both directories and sort by numeric page identifier, not archive path.
+Store an image once, with the earliest page group that needs it in physical download order. For example, `u/002.xhtml` can reuse `001.2.avif`. If a rich page needs the full scan `u/003.avif`, omit `w/003.avif` and reference `../u/003.avif` from `w/003.xhtml`. Otherwise keep the full scan in `w/`. To enumerate full scans, select numeric-only image stems in both directories and sort by numeric page identifier, not archive path.
 
 ### Range coalescing
 
 The shared page prefix groups newly introduced images immediately before the page XHTML. A range client can fetch that group in one contiguous request, from its first local header through the end of the XHTML entry. Reused images may require separate requests on a cold cache. Prefer first-use placement over duplicating bytes to make every group self-contained.
 
-Place `x/allpages.xhtml` after the scans when its main value is a complete facsimile view. Unlike the full text, it may offer little without the page images. This layout deliberately favors the complete illustrated text over the first high-resolution scan.
+Place `x/allpages.xhtml` after the scans when its main value is a complete facsimile view. Unlike the full text, it may offer little without the page images. This layout deliberately favors all rich pages over the first high-resolution scan.
 
 Resolve references from the referring document, not the archive root:
 
 | From | Reference | Target |
 | --- | --- | --- |
 | `content.opf` | `w/003.xhtml` | `w/003.xhtml` |
-| `t/fulltext.xhtml` | `../u/001.2.avif` | `u/001.2.avif` |
+| `u/001.xhtml` | `001.2.avif` | `u/001.2.avif` |
 | `u/002.xhtml` | `001.2.avif` | `u/001.2.avif` |
 | `w/001.xhtml` | `001.avif` | `w/001.avif` |
 | `w/003.xhtml` | `../u/003.avif` | `u/003.avif` |
@@ -167,15 +199,63 @@ Resolve references from the referring document, not the archive root:
 
 ## 6. Source snapshots and repacking
 
+### Import once, then proofread the full pages
+
+Git records the project history. Within a revision, the full page XHTML and its referenced source resources are authoritative for document content. Tesseract hOCR supplies the initial recognition results. **A normal rebuild must not reimport hOCR over corrected pages.** Treat a later OCR run as a separate import whose changes need review.
+
+The initial conversion preserves the recognized areas, paragraphs, lines, words, illustration regions and word boxes. It translates OCR geometry into a layout a browser can display without JavaScript. For example, Tesseract may emit:
+
+```html
+<span class='ocrx_word' id='word_1_4' title='bbox 2219 293 2334 351; x_wconf 96'>der</span>
+```
+
+The corresponding rendering markup in the scanner workflow is:
+
+```html
+<span style="left:1109.5px;top:146.5px;font-size:29.0px;transform:scaleX(1.0977803879892982)">der</span>
+```
+
+The example assumes shared CSS for absolute positioning, font selection, transform origin and alignment over the image. Downsampling a 600 dpi scan to 300 dpi at the same physical size halves both pixel dimensions. The box becomes `(1109.5, 146.5, 1167, 175.5)` in page coordinates: 57.5 pixels wide and 29 pixels high. The horizontal scale fits the rendered word to the target width and depends on font metrics. Changing DPI metadata alone would not rescale the pixels.
+
+This import is mostly lossless **for the selected OCR structure and geometry**, not a lossless image conversion or a round trip for every hOCR property. CSS alone does not reliably recover the original box, identifier or confidence. For proofreading, consider retaining the original values alongside the rendering attributes:
+
+```html
+<span id="word_1_4" data-bbox="2219 293 2334 351" data-x-wconf="96"
+      style="left:1109.5px;top:146.5px;font-size:29.0px;transform:scaleX(1.0977803879892982)">der</span>
+```
+
+These attribute names are illustrative, not required. Record the source coordinate system and scale. If original and corrected geometry coexist, distinguish them and regenerate CSS from the current geometry. Treat `x_wconf` as the engine’s score for the original recognition, not a probability that the edited word is correct. Leave missing scores unknown and record human review separately.
+
+### Semantic enrichment and rebuilding
+
+After import, semi-automatic tools and proofreaders add structure directly to the full pages. Keep headings and links as XHTML elements. For example, the following excerpt omits word spans and geometry for clarity:
+
+```html
+<div class="page-header">Birds of the coast</div>
+<h2>Shorebirds</h2>
+<p>See <a href="#note-1">note 1</a>.</p>
+<div class="footnote" id="note-1">1. Counts refer to nesting pairs.</div>
+<div class="page-footer"><span class="page-number">3</span></div>
+```
+
+Retain these semantics in rich pages, rewriting links for their new paths. Record crop regions, image identifiers, reading order, cross-page continuations and other editorial decisions needed to reproduce derived files. Keep serialization stable so a word correction does not reformat unrelated paragraphs. Rebuilding should require neither OCR nor renewed semantic recognition.
+
+**Download priority does not determine ownership.** `u/003.avif` is a canonical full page image when `w/003.xhtml` references it. Never clear `u/` wholesale during a rebuild. Replace only known generated files; preserve manually edited images or the inputs and transformations needed to reproduce them. The `z/` tree holds project tools and auxiliary sources, not all editable content.
+
 ### Configuration precedes the source tree
 
-Keep `config.toml` at the project root so a tool can locate the source tree without already knowing its name. For the layout in section 2, the relevant setting is:
+Keep `config.toml` at the project root so a tool can locate the source tree without already knowing its name. For the layout in section 2, the directory settings are:
 
 ```toml
+startup_directory = "s"
+plain_text_directory = "t"
+rich_pages_directory = "u"
+full_pages_directory = "w"
+aggregate_directory = "x"
 source_directory = "z"
 ```
 
-Resolve this path relative to the project root. A root-level `shell.nix` can read the same setting instead of hardcoding `z`. This minimal example assumes `nix-shell` is invoked from the project root:
+Resolve these paths relative to the project root. A root-level `shell.nix` can read the same setting instead of hardcoding `z`. This minimal example assumes `nix-shell` is invoked from the project root:
 
 ```nix
 { pkgs ? import <nixpkgs> {} }:
@@ -258,7 +338,11 @@ with ZipFile('book.epub') as book:
           [e.filename for e in entries if e.flag_bits & 8])
 ```
 
-This smoke test assumes a well-formed ZIP. It does not validate local extra fields, compare local and central metadata, or check resource assignments. For a practical streaming test, feed the reader only the prefix ending just before `u/`, then just before `w/`, then just before `x/`. Check that the text, illustrated text, and individual scanned pages respectively work without access to the archive tail.
+This smoke test assumes a well-formed ZIP. It does not validate local extra fields, compare local and central metadata, or check resource assignments. For a practical streaming test, feed the reader only the prefix ending just before `u/`, then just before `w/`, then just before `x/`. Check that the plain text, rich pages, and full pages respectively work without access to the archive tail.
+
+### Proofreading round-trip check
+
+In a test copy, correct a word in `w/003.xhtml` and mark a repeated heading as a running header. Rebuild without importing hOCR. Verify that the correction reaches `u/003.xhtml` and all applicable plain text variants, that the header remains in the raw text but not the continuous text, and that `u/003.avif` is unchanged. Disable scripting and check the full page alignment, original rich page line breaks and all three whole-book texts. Rebuild again without edits and compare outputs for unintended changes.
 
 ## 9. Scope and references
 

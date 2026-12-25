@@ -2,8 +2,8 @@
 
 **User:** Anonymous  
 **Created:** 2026/12/25 8:39:44  
-**Updated:** 2026/12/25 13:11:41  
-**Exported:** 2026/12/25 13:19:14  
+**Updated:** 2026/12/25 15:39:06  
+**Exported:** 2026/12/25 23:05:10  
 **Link:** [<https://chatgpt.com/c/6b2e1dbf-c7e4-83ed-aa98-580681ad42ff>](https://chatgpt.com/c/6b2e1dbf-c7e4-83ed-aa98-580681ad42ff)
 
 ## Prompt:
@@ -5699,6 +5699,1905 @@ This preserves the distinction between sequential streaming and random-access st
 The original packing algorithm remains unchanged. **`mimetype` is still the only exception to ordinary bytewise lexicographical ordering.**
 
 I verified both example path listings programmatically and checked the Python snippets for syntax errors. I have not independently inspected the current GitHub implementation of `120-git2epub.py`, executed the Nix example, or tested the specification against an actual EPUB reader. The Git workflow description is based on your explanation, and the original Draft 0.2 remains unchanged.
+
+## Prompt:
+
+12/25/2026, 2:27:49 PM
+
+# Response annotations:
+
+<response-annotations>
+[{"id":"e5227fcf-36e9-4306-bd03-c420c513006c","text":"text_directory = \"t\"\nillustrated_text_directory = \"u\"","source":{"contentOffsets":{"startOffset":4105,"endOffset":4158},"bodyOffsets":{"startOffset":4091,"endOffset":4144},"messageId":"4249baf2-b7e5-4ac0-9865-08bb7eca19e1","startOffset":4105,"endOffset":4158}}]
+</response-annotations>
+
+## My request:
+
+lets find better names for these directories. how about this?
+
+    plain_text_directory = "t"
+    rich_text_directory = "u"
+    pages_directory = "w"
+
+"plain text" means: text-only representations of the full document, without any images. this is useful for consumers that only need the plain text of the full document. here we join the full document (all book pages) into one file, assuming it is cheap to render hundreds of pages of plain text. in these representations, only line breaks and page breaks are preserved from the scanned book, and all other "rich text" information (examples: absolute word positions, font size, text color, images) are deliberately removed from these representations for space efficiency. here exist basically 3 possible representations, each representation is stored in a separate file, so they can be consumed without running javascript code:
+
+1.  plain text with original line breaks and original page breaks (currently this is my fulltext.xhtml file)
+2.  plain text with joined lines and original page breaks (this could be called joinedlines.xhtml)
+3.  plain text with joined lines and joined pages (this could be called joinedpages.xhtml) (this is a bit complex, because to join pages, we have to remove running headers and footers like page numbers or chapter titles) (for example, this version is useful for text-to-speech consumers, so the speech is not broken at page boundaries)
+
+each one of these "join" operations can introduce errors, so for error-correction/proofreading, we also want to store the unjoined ("raw") versions, assuming all these "plain text" XHTML files are rather small (compared to the whole EPUB document).
+
+"rich text" means: text representations of all document pages, including extracted images. here we split the document into pages (according to the book's print layout), assuming it would be too expensive to load the full document (all pages) with all extracted images. similar to the "plain text" XHTML files, here exist basically 2 possible representations:
+
+1.  rich text with original line breaks (and original page breaks)
+2.  rich text with joined lines (and original page breaks)
+
+also here, the absolute word positions are removed for space efficiency. but here, compared to the "plain text" XHTML files, the text can also contain extra "markup information" like headings or hyperlinks or footnote blocks like `<div class="footnote">...</div>` or running header blocks like `<div class="page-header">...</div>` or running footer blocks like `<div class="page-footer">...</div>` or page numbers like `<span class="page-number">...</span>`
+
+so the different representations of the document are different "compression levels" of the document, sorted from small to large:
+
+1.  small: "plain text" XHTML files in `plain_text_directory`
+2.  medium: "rich text" XHTML files in `rich_text_directory`
+3.  large: "full page" XHTML files with full page images and transparent text layer with absolute word positions in `pages_directory`. this could also be called `full_pages_directory` or `full_text_directory`
+
+the "average use cases" are:
+
+- render the first "rich text" page
+- render the first "full text" page
+
+both use cases should work without having to download the full EPUB file. the waiting time for the download of the first "full text" page can be reduced by using the first "rich text" page as a temporary preview.
+
+## Response:
+
+12/25/2026, 2:27:51 PM
+
+I like `plain_text_directory` and `rich_text_directory`. They establish a useful distinction between the amount of information preserved from the original publication, rather than describing individual implementation details such as extracted images.
+
+For the third directory, however, I would recommend **`facsimile_directory`** or **`facsimile_pages_directory`**.
+
+``` toml
+plain_text_directory = "t"
+rich_text_directory = "u"
+facsimile_directory = "w"
+```
+
+The term *facsimile* is already established in digital libraries, manuscript digitization and historical document preservation. It describes a reproduction that faithfully preserves the visual appearance of the original document.
+
+It also avoids the ambiguity of *full text*, which usually means the complete textual content of a document, independently of its visual appearance. In fact, all three of your representations contain the full text.
+
+## 1. Naming the three representations
+
+I would consider the following alternatives:
+
+| `t/` | `u/` | `w/` |
+|----|----|----|
+| `plain_text_directory` | `rich_text_directory` | `pages_directory` |
+| `plain_text_directory` | `rich_text_directory` | `full_pages_directory` |
+| **`plain_text_directory`** | **`rich_text_directory`** | **`facsimile_directory`** |
+| `plain_text_directory` | `rich_text_directory` | `facsimile_pages_directory` |
+| `plain_text_directory` | `rich_text_directory` | `fixed_layout_directory` |
+| `plain_text_directory` | `rich_text_directory` | `scanned_pages_directory` |
+| `plain_text_directory` | `rich_text_directory` | `original_layout_directory` |
+
+Of these, my favorites are:
+
+``` toml
+plain_text_directory = "t"
+rich_text_directory = "u"
+facsimile_directory = "w"
+```
+
+Or, if you prefer more self-explanatory names for developers unfamiliar with the term *facsimile*:
+
+``` toml
+plain_text_directory = "t"
+rich_text_directory = "u"
+fixed_layout_directory = "w"
+```
+
+`fixed_layout_directory` has the additional advantage of using existing EPUB terminology, although a fixed-layout publication does not necessarily contain scanned page images.
+
+## 2. Three levels of document fidelity
+
+What you are describing is conceptually similar to **levels of detail (LOD)** in computer graphics, progressive image encoding, or scalable video coding.
+
+However, unlike those techniques, each representation is independently consumable using ordinary XHTML rendering engines.
+
+I would describe these as **fidelity levels**, rather than compression levels, in the specification. Compression already has a specific technical meaning in ZIP, DEFLATE and AVIF.
+
+| Property | Plain text (`t/`) | Rich text (`u/`) | Facsimile (`w/`) |
+|----|----|----|----|
+| Relative size | Small | Medium | Large |
+| Document granularity | Entire book | Individual pages | Individual pages |
+| Complete textual content | Yes | Yes | Yes |
+| Original page breaks | Optional | Yes | Yes |
+| Original line breaks | Optional | Optional | Yes |
+| Semantic markup | Minimal | Yes | Optional |
+| Headings | As text | Structured | Visually preserved |
+| Hyperlinks | No | Optional | Optional |
+| Footnote identification | No | Optional | Optional |
+| Running header identification | No | Optional | Optional |
+| Extracted illustrations | No | Yes, where applicable | Embedded in scan |
+| Full page images | No | Where necessary | Yes |
+| Absolute word positions | No | No | Yes |
+| Original typography | No | Optional approximation | Visually preserved |
+| Original text colors | No | Optional | Visually preserved |
+| Transparent OCR layer | No | No | Yes |
+| Reflowable | Yes | Yes | No |
+| JavaScript required | No | No | No |
+
+The important property is that the representations are ordered by increasing visual fidelity and generally increasing resource requirements.
+
+``` text
+                    Increasing visual fidelity
+                  ──────────────────────────────►
+
+      t/                    u/                    w/
+
+  Plain text           Rich text              Facsimile
+
+  Characters           Characters             Characters
+  Line breaks          Line breaks            Line breaks
+  Page breaks          Page breaks            Page breaks
+                       Semantic markup        Original appearance
+                       Illustrations          Full page images
+                                              Word coordinates
+                                              Transparent OCR
+
+  Small                 Medium                 Large
+
+                  ──────────────────────────────►
+                    Increasing download size
+```
+
+Strictly speaking, these are not necessarily supersets of one another. For example, the rich text representation may contain semantic information that is absent from the facsimile representation.
+
+## 3. Plain text representations
+
+I agree with storing all three representations independently, particularly because joining lines and pages is potentially lossy.
+
+Your proposed filenames also happen to sort in exactly the desired order:
+
+``` text
+t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
+t/style.css
+```
+
+| Filename | Original line breaks | Original page breaks | Running headers and footers |
+|----|:--:|:--:|----|
+| `fulltext.xhtml` | Yes | Yes | Preserved |
+| `joinedlines.xhtml` | No | Yes | Preserved |
+| `joinedpages.xhtml` | No | No | Removed where appropriate |
+
+This establishes a second, independent progression within the plain text directory: increasing levels of textual normalization.
+
+### `t/fulltext.xhtml`
+
+The least transformed textual representation.
+
+``` text
+             Chapter 1
+
+This is an example of a docu-
+ment containing several lines
+of text, distributed across
+multiple
+
+               12
+
+────────────────────────────
+
+             Chapter 1
+
+pages of a printed book.
+```
+
+This representation is particularly useful for:
+
+- OCR proofreading and error correction.
+- Comparison against the original scanned pages.
+- Line-based textual diffs.
+- Training and evaluating text reconstruction algorithms.
+- Reprocessing with improved line-joining algorithms.
+- Full-document text search where physical boundaries matter.
+
+I would consider this the **reference plain text representation**, although the underlying OCR source data may contain additional information.
+
+### `t/joinedlines.xhtml`
+
+The original physical line breaks are removed where appropriate, but page boundaries remain.
+
+``` text
+             Chapter 1
+
+This is an example of a document containing several
+lines of text, distributed across multiple
+
+               12
+
+────────────────────────────
+
+             Chapter 1
+
+pages of a printed book.
+```
+
+This representation is particularly useful for conventional reading, searching phrases across original line boundaries, and copying text while maintaining page attribution.
+
+### `t/joinedpages.xhtml`
+
+Both physical line breaks and page boundaries are removed where appropriate.
+
+``` text
+This is an example of a document containing several
+lines of text, distributed across multiple pages of
+a printed book.
+```
+
+This representation is particularly useful for text-to-speech, natural language processing, machine translation, full-text indexing and continuous reading.
+
+I would explicitly distinguish between removing **physical boundaries** and removing **logical boundaries**. Paragraphs, chapter headings, lists, poetry and other intentional structural breaks should survive whenever they can be reliably identified.
+
+## 4. Alternative filenames for the plain text representations
+
+Your existing filenames are reasonable, but there is an opportunity to make the distinction between the three files even more explicit.
+
+| Original            | Alternative 1      | Alternative 2 |
+|---------------------|--------------------|---------------|
+| `fulltext.xhtml`    | `original.xhtml`   | `0.xhtml`     |
+| `joinedlines.xhtml` | `reflowed.xhtml`   | `1.xhtml`     |
+| `joinedpages.xhtml` | `continuous.xhtml` | `2.xhtml`     |
+
+Unfortunately, alternative 1 does not sort in the intended order, and alternative 2 sacrifices readability.
+
+Another possibility:
+
+``` text
+t/fulltext.xhtml
+t/fulltext1.xhtml
+t/fulltext2.xhtml
+```
+
+Or:
+
+``` text
+t/fulltext.xhtml
+t/joined-lines.xhtml
+t/joined-pages.xhtml
+```
+
+I would retain your original proposal:
+
+``` text
+t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
+```
+
+It is self-descriptive, preserves your existing filename and naturally sorts in order of increasing transformation.
+
+## 5. Rich text representations
+
+Here there is an additional design decision: how to name the two XHTML representations of each page while preserving range coalescing.
+
+I would propose:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/001j.xhtml
+u/002.xhtml
+u/002j.xhtml
+u/003.avif
+u/003.xhtml
+u/003j.xhtml
+```
+
+Where:
+
+| Filename     | Meaning                             |
+|--------------|-------------------------------------|
+| `001.1.avif` | First extracted illustration        |
+| `001.2.avif` | Second extracted illustration       |
+| `001.xhtml`  | Rich text with original line breaks |
+| `001j.xhtml` | Rich text with joined lines         |
+
+The suffix `j` stands for *joined*.
+
+The interesting property here is the ASCII sorting order:
+
+``` text
+.    0x2e
+j    0x6a
+```
+
+Consequently:
+
+``` text
+001.1.avif
+001.2.avif
+001.xhtml
+001j.xhtml
+002.xhtml
+```
+
+Both rich text representations are physically adjacent and can share all their extracted images.
+
+A more descriptive alternative would be:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/001_joined.xhtml
+```
+
+The underscore also sorts after the period.
+
+In contrast, the seemingly natural filename `001.joined.xhtml` would produce:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.joined.xhtml
+u/001.xhtml
+```
+
+That would make the joined representation arrive before the original representation. This is not necessarily bad if the joined representation is the preferred reading experience.
+
+### Which rich text representation should arrive first?
+
+This depends on whether you prioritize reading or proofreading.
+
+| Priority             | First representation |
+|----------------------|----------------------|
+| Proofreading         | Original line breaks |
+| OCR correction       | Original line breaks |
+| Conventional reading | Joined lines         |
+| Mobile reading       | Joined lines         |
+| Text-to-speech       | Joined lines         |
+
+Because the difference between downloading two XHTML files for a single page is presumably very small, I would prioritize a simple naming convention instead of optimizing this particular ordering.
+
+My preference is:
+
+``` text
+u/001.xhtml
+u/001j.xhtml
+```
+
+This retains the existing canonical page filename and introduces only one additional character for the alternative representation.
+
+## 6. Should we use the reserved `v/` directory?
+
+There is another possible implementation that is worth considering because you still have `v/` available.
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+...
+
+v/001.xhtml
+v/002.xhtml
+v/003.xhtml
+...
+
+w/001.avif
+w/001.xhtml
+...
+```
+
+For example:
+
+``` toml
+plain_text_directory = "t"
+rich_text_directory = "u"
+joined_rich_text_directory = "v"
+facsimile_directory = "w"
+```
+
+The documents in `v/` would reuse images from `u/`:
+
+``` html
+<img src="../u/001.1.avif" alt="..." />
+```
+
+This has some advantages and disadvantages:
+
+| Property                      | Same directory | Separate directories |
+|-------------------------------|----------------|----------------------|
+| Simple page filenames         | Partial        | Yes                  |
+| Shared image paths            | Identical      | Different            |
+| Range coalescing              | Excellent      | Worse                |
+| Time until first joined page  | Short          | Longer               |
+| Time until all original pages | Longer         | Shorter              |
+| Implementation complexity     | Low            | Low                  |
+| Preserves reserved `v/`       | Yes            | No                   |
+
+Given your stated average use cases, I would keep both representations in `u/`.
+
+The two documents are closely related resources, and storing them together is consistent with the previously established principle of local resource affinity.
+
+## 7. A potential problem with the three plain text files
+
+There is one aspect of this design that deserves particular attention.
+
+Every additional file in `t/` delays the arrival of the first rich text page and the first facsimile page during sequential streaming.
+
+Consider a hypothetical publication with the following compressed resource sizes:
+
+| Resource                          | Compressed size |
+|-----------------------------------|----------------:|
+| Root and startup resources        |          300 KB |
+| `t/fulltext.xhtml`                |          300 KB |
+| `t/joinedlines.xhtml`             |          280 KB |
+| `t/joinedpages.xhtml`             |          260 KB |
+| First illustrated rich text page  |           50 KB |
+| Complete rich text representation |           10 MB |
+| First full page image and XHTML   |          800 KB |
+| Complete EPUB                     |          200 MB |
+
+The cumulative download milestones would be approximately:
+
+| Milestone                      | Downloaded |
+|--------------------------------|-----------:|
+| Startup resources              |     300 KB |
+| Raw full text available        |     600 KB |
+| Joined lines available         |     880 KB |
+| Joined pages available         |    1.14 MB |
+| First rich text page available |    1.19 MB |
+| First facsimile page available |   11.94 MB |
+| Complete EPUB                  |     200 MB |
+
+At an assumed sustained transfer rate of 10 Mbit/s, excluding connection establishment and rendering time:
+
+| Milestone                      | Waiting time |
+|--------------------------------|-------------:|
+| Startup resources              |       0.24 s |
+| Raw full text                  |       0.48 s |
+| All plain text representations |       0.91 s |
+| First rich text page           |       0.95 s |
+| First facsimile page           |       9.55 s |
+| Complete publication           |        160 s |
+
+These are hypothetical values, not measurements of your publication.
+
+However, they illustrate why I would distinguish between **overall archive size** and **critical startup size**.
+
+Three additional megabytes might be insignificant in a 200 MB archive, but substantial if they must be downloaded before the first page can be displayed.
+
+There is also no cross-file compression in conventional ZIP: each XHTML file is independently compressed, even if the three documents contain nearly identical text.
+
+Nevertheless, assuming that your actual DEFLATE-compressed plain text representations remain relatively small, I think keeping all three in `t/` is justified.
+
+## 8. Progressive rendering: rich text as a facsimile preview
+
+I particularly like your idea of using the rich text representation as a temporary preview of the facsimile page.
+
+This introduces an additional concept into the specification: **progressive representation refinement**.
+
+A reader does not have to wait for the user's preferred representation to become available before displaying useful content.
+
+``` text
+Download progress
+──────────────────────────────────────────────────────────►
+
+    s/          t/           u/              w/
+    │           │            │               │
+    ▼           ▼            ▼               ▼
+
+  Cover       Plain        Rich            Facsimile
+  preview     text         text            page
+              preview      preview         image
+
+                              │               │
+                              └───────►───────┘
+                                Replacement
+```
+
+For a user who requests facsimile page 1:
+
+| Download state | Display |
+|----|----|
+| Only startup resources available | Cover or loading indicator |
+| `t/fulltext.xhtml` available | Optional text-only preview of page 1 |
+| `u/001.xhtml` and dependencies available | Illustrated rich text preview of page 1 |
+| `w/001.xhtml` and dependencies available | Original facsimile page 1 |
+
+A reader could select the highest-fidelity available representation:
+
+``` python
+def best_available_representation(page):
+    if facsimile_available(page):
+        return "facsimile"
+
+    if rich_text_available(page):
+        return "rich_text"
+
+    if plain_text_available(page):
+        return "plain_text"
+
+    return None
+```
+
+Here, availability means that the document and its required dependencies have been received, including images reused from earlier pages or representations.
+
+The common page numbers provide the correspondence between representations without requiring a separate mapping file:
+
+``` text
+t/fulltext.xhtml#page-003
+          │
+          ▼
+u/003.xhtml
+          │
+          ▼
+w/003.xhtml
+```
+
+For this reason, I would recommend preserving stable page identifiers even in the joined plain text representation.
+
+For example, a physical page boundary within a sentence could be represented by an empty inline anchor:
+
+``` html
+<p>
+  This is a sentence that continues
+  <span id="page-003"></span>on the following page.
+</p>
+```
+
+This allows consumers to navigate to the original page position without requiring a visible page break or introducing a paragraph boundary that could interrupt speech.
+
+The markup should avoid splitting reconstructed words, and actual speech behavior should be tested with the intended text-to-speech engines.
+
+## 9. Two complementary strategies for facsimile readers
+
+For the facsimile use case, I would explicitly distinguish between sequential-only and random-access-capable reading systems.
+
+### Sequential-only reader
+
+``` text
+GET book.epub
+
+Root resources
+      ↓
+Plain text
+      ↓
+Rich text page 1 ─────► Display preview
+      ↓
+Rich text page 2
+      ↓
+...
+      ↓
+Facsimile page 1 ─────► Replace preview
+      ↓
+...
+```
+
+This requires no server-side functionality beyond an ordinary HTTP download.
+
+### Random-access-capable reader
+
+``` text
+GET book.epub                  GET book.epub
+                               Range: bytes=-65536
+      │                               │
+      ▼                               ▼
+Startup resources              Central Directory
+      │                               │
+      ▼                               ▼
+Plain text                     Request w/001 resources
+      │                               │
+      ▼                               │
+Rich text page 1                      │
+      │                               │
+      ▼                               ▼
+Display preview ──────────────► Display facsimile
+```
+
+A random-access client does not need to wait for the entire `u/` region to download before fetching `w/001.avif`.
+
+It can request the desired facsimile page as soon as the relevant Central Directory entries are available. The preview is useful only if it becomes available first.
+
+This means your physical layout can prioritize progressive sequential reading without imposing the same waiting time on clients that support random access.
+
+## 10. Distinguish fidelity from textual normalization
+
+I think there are now three independent dimensions in your publication model:
+
+| Dimension             | Possible values                      |
+|-----------------------|--------------------------------------|
+| Fidelity              | Plain text, rich text, facsimile     |
+| Textual normalization | Original, joined lines, joined pages |
+| Granularity           | Whole document, individual page      |
+
+Not every combination needs to exist.
+
+| Representation        | Fidelity  | Normalization | Granularity |
+|-----------------------|-----------|---------------|-------------|
+| `t/fulltext.xhtml`    | Plain     | Original      | Document    |
+| `t/joinedlines.xhtml` | Plain     | Joined lines  | Document    |
+| `t/joinedpages.xhtml` | Plain     | Joined pages  | Document    |
+| `u/001.xhtml`         | Rich      | Original      | Page        |
+| `u/001j.xhtml`        | Rich      | Joined lines  | Page        |
+| `w/001.xhtml`         | Facsimile | Original      | Page        |
+| `x/allpages.xhtml`    | Facsimile | Original      | Document    |
+
+This also clarifies the role of `x/`: it does not necessarily introduce another fidelity level. Instead, it provides alternative aggregate views of existing representations.
+
+## 11. Recommended configuration and filesystem layout
+
+Taking all of this into account, I would currently use:
+
+``` toml
+startup_directory = "s"
+plain_text_directory = "t"
+rich_text_directory = "u"
+facsimile_directory = "w"
+aggregate_directory = "x"
+source_directory = "z"
+```
+
+With the following physical ZIP entry order:
+
+``` text
+mimetype
+.gitignore
+.nojekyll
+META-INF/container.xml
+config.toml
+content.opf
+git-init.py
+index.xhtml
+license.txt
+readme.md
+
+s/cover.avif
+s/nav.xhtml
+
+shell.nix
+
+t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
+t/style.css
+
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/001j.xhtml
+u/002.xhtml
+u/002j.xhtml
+u/003.avif
+u/003.xhtml
+u/003j.xhtml
+...
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+...
+w/203.avif
+w/203.xhtml
+
+x/allpages.xhtml
+
+z/bin/...
+z/data/...
+z/doc/...
+z/src/...
+z/tests/...
+```
+
+The reserved `v/` and `y/` namespaces remain available for future extensions.
+
+I would also consider moving `t/style.css` to `s/style.css` if it is shared by multiple representations and is needed for their initial rendering.
+
+## 12. Terminology for the specification
+
+I would introduce the following three formal definitions in the next draft:
+
+**Plain text representation:** An image-free, text-oriented representation of the complete publication, encoded as XHTML with minimal structural markup. It deliberately omits visual formatting, absolute word positions and other information unnecessary for textual consumption.
+
+**Rich text representation:** A page-oriented, reflowable representation of the publication that may include extracted illustrations, semantic markup, hyperlinks and structural annotations, while omitting absolute word positions and the original fixed-layout geometry.
+
+**Facsimile representation:** A page-oriented, fixed-layout reproduction of the original publication, consisting of full page images and a spatially aligned text layer that enables text selection, searching and other text-based interactions.
+
+These definitions also clarify that *plain text* describes the information content, not the serialization format. A plain text representation remains a valid `application/xhtml+xml` resource rather than a `text/plain` resource.
+
+------------------------------------------------------------------------
+
+My preferred naming scheme is therefore:
+
+``` toml
+plain_text_directory = "t"
+rich_text_directory = "u"
+facsimile_directory = "w"
+```
+
+The broader architectural principle is that **a publication should remain useful at multiple stages of an incomplete download, with progressively higher-fidelity representations becoming available as more data arrives**.
+
+That goes beyond merely linearizing a ZIP archive. It makes the publication itself progressively consumable, without requiring specialized compression algorithms, a new container format or JavaScript-based reconstruction of the textual representations.
+
+I have kept this as a design proposal rather than modifying Draft 0.3. In particular, `facsimile_directory`, the `j` filename suffix and the invisible page anchors are recommendations that we have not yet settled.
+
+## Prompt:
+
+12/25/2026, 2:45:36 PM
+
+let me revoke this part:
+
+> similar to the "plain text" XHTML files, here exist basically 2 possible representations:
+>
+> 1.  rich text with original line breaks (and original page breaks)
+> 2.  rich text with joined lines (and original page breaks)
+
+to save some disk space, it makes sense to store only the first version (1. rich text with original line breaks) and to add some javascript code to transform it into the second version (rich text with joined lines)
+
+considering that all "plain text" versions have all pages joined into one file (for simple processing) and the other version ("rich text" and "facsimile") have "one page per file", we could call the directories
+
+    plain_text_directory = "t"
+    rich_pages_directory = "u"
+    facsimile_pages_directory = "w"
+
+"facsimile_pages_directory" aka "scanned_pages_directory" aka "full_pages_directory" (because i call their images "full page images") aka "original_pages_directory" aka "fixed_layout_pages_directory" aka "exact_pages_directory" (because all other versions are approximations)
+
+## Response:
+
+12/25/2026, 2:45:39 PM
+
+I think the distinction between `text` and `pages` in the directory names is useful. It communicates not only the fidelity of a representation but also its storage granularity.
+
+My current preference would be:
+
+``` toml
+plain_text_directory = "t"
+rich_pages_directory = "u"
+facsimile_pages_directory = "w"
+```
+
+These names establish a consistent distinction between document-oriented and page-oriented representations.
+
+## 1. Comparing the candidate names
+
+| Configuration variable | Assessment |
+|----|----|
+| `facsimile_pages_directory` | Technically precise, established terminology in digitization and publishing. |
+| `scanned_pages_directory` | Immediately understandable, but unnecessarily specific to scanned documents. |
+| `full_pages_directory` | Short and consistent with your existing terminology of *full page images*. |
+| `original_pages_directory` | Intuitive, but could be confused with unprocessed source images. |
+| `fixed_layout_pages_directory` | Consistent with EPUB terminology, but describes the rendering technique rather than the content. |
+| `exact_pages_directory` | Short and intuitive, but implies an exactness that lossy image compression and OCR cannot necessarily provide. |
+| `image_pages_directory` | Simple, but rich pages can also contain images. |
+| `visual_pages_directory` | Descriptive, but somewhat ambiguous. |
+| `scan_pages_directory` | Short, but less natural English than `scanned_pages_directory`. |
+
+I would narrow this down to three candidates:
+
+``` toml
+facsimile_pages_directory = "w"
+scanned_pages_directory = "w"
+full_pages_directory = "w"
+```
+
+### `facsimile_pages_directory`
+
+This is my preference for a general-purpose specification.
+
+A facsimile is a reproduction of an existing document intended to preserve its original visual appearance. It does not necessarily have to be a scan of a physical book.
+
+For example, the same specification could be applied to publications generated from:
+
+- Scanned physical books.
+- Born-digital PDF documents.
+- Historical manuscripts.
+- Newspapers and magazines.
+- Photographed documents.
+- Digitally reconstructed page images.
+
+All of these can have a facsimile representation.
+
+### `full_pages_directory`
+
+This is my preference if you prioritize consistency with the existing terminology of your `epub-fxl-scanner` project.
+
+``` toml
+plain_text_directory = "t"
+rich_pages_directory = "u"
+full_pages_directory = "w"
+```
+
+There is a nice linguistic symmetry here:
+
+| Directory  | XHTML documents      | Image resources  |
+|------------|----------------------|------------------|
+| Plain text | Plain text documents | None             |
+| Rich pages | Rich page documents  | Extracted images |
+| Full pages | Full page documents  | Full page images |
+
+My only objection is that rich pages are also complete pages in terms of textual content. The word *full* does not immediately explain what additional information is preserved.
+
+You could also use both terms in the specification without introducing configuration aliases:
+
+> **Facsimile pages**, also referred to as *full pages*, reproduce the original visual appearance of each page using a full page image and a spatially aligned text layer.
+
+This would preserve your established *full page image* terminology.
+
+## 2. Naming the rich pages directory
+
+There is another alternative worth considering:
+
+``` toml
+plain_text_directory = "t"
+reflowable_pages_directory = "u"
+fixed_layout_pages_directory = "w"
+```
+
+This creates a particularly strong distinction using established EPUB terminology.
+
+However, I slightly prefer your `rich_pages_directory` because it describes the information contained in the representation rather than how it is rendered.
+
+Consider these two naming schemes:
+
+| Content-oriented            | Layout-oriented                |
+|-----------------------------|--------------------------------|
+| `plain_text_directory`      | `plain_text_directory`         |
+| `rich_pages_directory`      | `reflowable_pages_directory`   |
+| `facsimile_pages_directory` | `fixed_layout_pages_directory` |
+
+Your specification is primarily concerned with the physical organization and information content of resources, so I would favor the content-oriented terminology.
+
+## 3. Store only one rich page representation
+
+I agree with revoking the second stored rich page representation.
+
+This simplifies the filesystem considerably:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+```
+
+Instead of:
+
+``` text
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/001j.xhtml
+u/002.xhtml
+u/002j.xhtml
+u/003.avif
+u/003.xhtml
+u/003j.xhtml
+```
+
+It also reduces:
+
+- The number of ZIP entries.
+- The size of the Central Directory.
+- The size of the OPF manifest.
+- The number of generated XHTML files.
+- The number of files affected by OCR corrections.
+- The download time before reaching the facsimile representation.
+- The risk of inconsistencies between generated representations.
+
+For example, eliminating 1,000 additional rich page documents with filenames such as `u/0001j.xhtml` saves approximately 100 KiB in combined local and central ZIP headers alone, before accounting for the actual XHTML content and OPF manifest entries.
+
+More importantly, it simplifies the relationship between the rich pages and facsimile pages:
+
+``` text
+u/001.xhtml  ↔  w/001.xhtml
+u/002.xhtml  ↔  w/002.xhtml
+u/003.xhtml  ↔  w/003.xhtml
+```
+
+Each physical book page has exactly one canonical XHTML file per page-oriented representation.
+
+## 4. Joining lines in rich pages without JavaScript
+
+Before introducing JavaScript, I would consider whether we can implement most of the line-joining functionality using **HTML and CSS alone**.
+
+Suppose a rich page contains:
+
+``` html
+<p>
+  This is the first line<br class="line" />
+  of a paragraph which<br class="line" />
+  continues on several lines.
+</p>
+```
+
+The original line breaks are visible by default.
+
+To join the lines:
+
+``` css
+.joined-lines br.line {
+    display: none;
+}
+```
+
+The whitespace in the XHTML source provides the necessary separation between words.
+
+To switch representations:
+
+``` javascript
+document.documentElement.classList.toggle("joined-lines");
+```
+
+This has several advantages:
+
+- No reconstruction of the document's text nodes.
+- No replacement of `innerHTML`.
+- No duplication of semantic markup.
+- No duplication of extracted image references.
+- Reversible transformation.
+- Original line breaks remain available for proofreading.
+- Existing hyperlinks, footnotes and annotations remain intact.
+
+The document remains readable without JavaScript. JavaScript is only needed to provide an interactive switch between the two rendering modes, assuming no alternative CSS selection mechanism.
+
+### Handling hyphenated words
+
+The more interesting problem is discretionary hyphenation.
+
+For example:
+
+``` text
+This is an exam-
+ple of a document.
+```
+
+We want the joined representation to contain:
+
+``` text
+This is an example of a document.
+```
+
+You could encode the discretionary hyphen explicitly:
+
+``` html
+<p>
+  This is an exam<span class="hyphen">-</span><br class="line" />ple
+  of a document.
+</p>
+```
+
+And hide it together with the physical line break:
+
+``` css
+.joined-lines br.line,
+.joined-lines .hyphen {
+    display: none;
+}
+```
+
+A permanent hyphen, on the other hand, would remain ordinary text:
+
+``` html
+<p>
+  This is a well-<br class="line" />known example.
+</p>
+```
+
+The resulting joined representation would correctly preserve `well-known`.
+
+Of course, the generator must already determine whether a particular hyphen is discretionary or permanent, and whitespace around the markup must be controlled carefully.
+
+This moves the potentially error-prone linguistic decision into the generation process, where it can be reviewed and corrected, rather than repeating it in every reading system.
+
+A CSS-only transformation is primarily a visual solution; text extraction, searching, copying and accessibility APIs may handle hidden elements differently. This is another reason to retain the independently generated plain text representations.
+
+## 5. Original line breaks as additional information
+
+There is a more general reason to store the original line breaks and derive joined lines, rather than the other way around.
+
+**Joining lines is an information-losing transformation.**
+
+Consider:
+
+``` text
+The quick brown
+fox jumps over
+the lazy dog.
+```
+
+After joining:
+
+``` text
+The quick brown fox jumps over the lazy dog.
+```
+
+It is impossible to reconstruct the original physical line boundaries reliably from the joined text alone.
+
+The opposite transformation, however, can be performed using relatively little additional information.
+
+This establishes a useful principle for your specification:
+
+> When multiple representations differ only by a reversible rendering operation, the publication should store the representation that preserves the most information and derive alternative renderings at runtime.
+
+The important qualification is that ambiguous joining decisions must be encoded if the transformation is to be deterministic.
+
+For rich pages, storing the original line boundaries, semantic structure and discretionary hyphen annotations may be sufficient for both rendering modes.
+
+## 6. Why the plain text directory should still contain three files
+
+At first glance, storing three plain text files but only one rich text representation might appear inconsistent.
+
+However, the intended consumers are fundamentally different.
+
+| Property                         | Plain text          | Rich pages           |
+|----------------------------------|---------------------|----------------------|
+| Primary consumer                 | Humans and software | Reading systems      |
+| Document granularity             | Entire publication  | Individual page      |
+| Independent machine processing   | High priority       | Secondary            |
+| JavaScript availability          | Not assumed         | Optional enhancement |
+| Text-to-speech                   | High priority       | Secondary            |
+| Semantic markup                  | Minimal             | Extensive            |
+| Cost of duplicate representation | Relatively low      | Higher               |
+| Runtime line joining             | Unnecessary         | Desirable            |
+
+For example, a consumer extracting `t/joinedpages.xhtml` for text-to-speech should not have to:
+
+1.  Execute JavaScript.
+2.  Parse hundreds of individual page documents.
+3.  Identify running headers and footers.
+4.  Reconstruct paragraphs across page boundaries.
+5.  Resolve discretionary hyphenation.
+
+These transformations can be performed once during publication generation.
+
+Thus, the distinction is not arbitrary. The plain text directory provides **precomputed textual representations**, whereas the rich pages directory provides **interactive rendering alternatives from a single stored representation**.
+
+## 7. Updated representation model
+
+With your latest changes, the model becomes considerably simpler.
+
+| Resource | Storage granularity | Original line breaks | Original page breaks | Images |
+|----|----|----|----|----|
+| `t/fulltext.xhtml` | Book | Yes | Yes | None |
+| `t/joinedlines.xhtml` | Book | No | Yes | None |
+| `t/joinedpages.xhtml` | Book | No | No | None |
+| `u/001.xhtml` | Page | Yes, optionally hidden | Yes | Extracted images |
+| `w/001.xhtml` | Page | Yes | Yes | Full page image |
+| `x/allpages.xhtml` | Book | Yes | Yes | Full page images |
+
+There are now five primary stored representations of the publication, plus the aggregate facsimile view.
+
+The rich page representation additionally supports two display modes without requiring additional XHTML files.
+
+## 8. Updated configuration
+
+Taking everything into account, I would currently recommend:
+
+``` toml
+# Download priority levels.
+#
+# Directory names determine the physical resource order
+# through bytewise lexicographical sorting of ZIP paths.
+
+startup_directory = "s"
+plain_text_directory = "t"
+rich_pages_directory = "u"
+facsimile_pages_directory = "w"
+aggregate_directory = "x"
+source_directory = "z"
+```
+
+With the corresponding layout:
+
+``` text
+mimetype
+.gitignore
+.nojekyll
+META-INF/container.xml
+config.toml
+content.opf
+git-init.py
+index.xhtml
+license.txt
+readme.md
+
+s/cover.avif
+s/nav.xhtml
+
+shell.nix
+
+t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
+t/style.css
+
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+...
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+...
+
+x/allpages.xhtml
+
+z/bin/...
+z/data/...
+z/doc/...
+z/src/...
+z/tests/...
+```
+
+One additional naming change I would consider is replacing `aggregate_directory` with `aggregate_views_directory`, since `t/` technically also contains aggregate documents. However, that is a separate naming decision.
+
+## 9. Terminology for the next specification draft
+
+I think the following three labels would work particularly well throughout the documentation, including in the custom reader's user interface:
+
+| Directory | Representation       | UI label   |
+|-----------|----------------------|------------|
+| `t/`      | Plain text documents | Plain text |
+| `u/`      | Rich pages           | Rich text  |
+| `w/`      | Facsimile pages      | Facsimile  |
+
+For a less technical user interface, you could alternatively use **Text**, **Illustrated**, and **Original**.
+
+My preference for the configuration variables remains:
+
+``` toml
+plain_text_directory = "t"
+rich_pages_directory = "u"
+facsimile_pages_directory = "w"
+```
+
+This gives us a useful naming convention in which the first component describes the representation's information content, while the final component distinguishes whole-document text from individual pages.
+
+I have kept this as a design discussion rather than modifying Draft 0.3. The CSS-based line-joining mechanism is an additional proposal, not something I have tested against your existing generated XHTML files.
+
+## Prompt:
+
+12/25/2026, 3:11:22 PM
+
+# Response annotations:
+
+<response-annotations>
+[{"id":"11a03c78-47d6-4b5c-a14c-635ba2aac1fe","text":"Strictly speaking, these are not necessarily supersets of one another. For example, the rich text representation may contain semantic information that is absent from the facsimile representation.","source":{"contentOffsets":{"startOffset":4003,"endOffset":4198},"bodyOffsets":{"startOffset":3981,"endOffset":4176},"messageId":"76708423-0702-4ce1-a378-03c6bfe822f8","startOffset":4003,"endOffset":4198}}]
+</response-annotations>
+
+## My request:
+
+but they should be, because the `full_pages_directory` (aka `facsimile_pages_directory`) contains all data necessary to derive all other versions, this is why i prefer to call this the "full" version. in the "proofreading" part of the workflow, proofreaders will edit these files and rebuild all other files from these "full source of truth" files. so the XHTML files in the `full_pages_directory` should also contain
+
+> extra "markup information" like headings or hyperlinks or footnote blocks like `<div class="footnote">...</div>` or running header blocks like `<div class="page-header">...</div>` or running footer blocks like `<div class="page-footer">...</div>` or page numbers like `<span class="page-number">...</span>`
+
+these "full page" XHTML files are first generated from the HOCR files produced by the OCR engine (tesseract), and later, the extra "markup information" is added in a semi-automatic process
+
+## Response:
+
+12/25/2026, 3:11:24 PM
+
+That changes my preference. I would now definitely use **`full_pages_directory`**, because *full* describes not only the visual appearance of the pages but also the completeness of their information.
+
+A facsimile is primarily a visual reproduction. Your full pages are more than that: they are the **canonical, editable document representation** from which all other representations are derived.
+
+``` toml
+plain_text_directory = "t"
+rich_pages_directory = "u"
+full_pages_directory = "w"
+```
+
+This also establishes a much stronger architectural principle for the specification.
+
+## 1. Strict hierarchy of information content
+
+The three representations should form an information hierarchy:
+
+``` text
+Full pages
+│
+├── Full page images
+├── Absolute word positions
+├── Original visual appearance
+├── Image extraction coordinates
+│
+└── Rich pages
+    │
+    ├── Extracted illustrations
+    ├── Semantic markup
+    ├── Headings
+    ├── Hyperlinks
+    ├── Footnotes
+    ├── Running headers and footers
+    ├── Page number identification
+    │
+    └── Plain text
+        │
+        ├── Textual content
+        ├── Original line breaks
+        └── Original page breaks
+```
+
+Or, more formally, in terms of recoverable document information:
+
+``` text
+plain text ⊆ rich pages ⊆ full pages
+```
+
+This does not mean that the XHTML files must literally be subsets of one another. It means that the information necessary to generate the simpler representations must exist in the more complete representations, together with the transformation rules.
+
+| Information                         | Plain text | Rich pages | Full pages |
+|-------------------------------------|:----------:|:----------:|:----------:|
+| Textual content                     |     ✓      |     ✓      |     ✓      |
+| Original line breaks¹               |     ✓      |     ✓      |     ✓      |
+| Original page breaks¹               |     ✓      |     ✓      |     ✓      |
+| Semantic paragraphs                 |            |     ✓      |     ✓      |
+| Headings                            |            |     ✓      |     ✓      |
+| Hyperlinks                          |            |     ✓      |     ✓      |
+| Footnote identification             |            |     ✓      |     ✓      |
+| Running header identification       |            |     ✓      |     ✓      |
+| Running footer identification       |            |     ✓      |     ✓      |
+| Page number identification          |            |     ✓      |     ✓      |
+| Discretionary hyphen identification |            |     ✓      |     ✓      |
+| Illustrations                       |            |     ✓      |     ✓      |
+| Illustration extraction coordinates |            |            |     ✓      |
+| Absolute word positions             |            |            |     ✓      |
+| Full page images                    |            | Sometimes  |     ✓      |
+| Original visual appearance          |            |            |     ✓      |
+
+¹ In the unjoined plain text representation.
+
+The full pages are therefore a **lossless source for generating the other representations**, even though the original scanning and OCR processes themselves are not necessarily lossless.
+
+## 2. Generation order is the opposite of download order
+
+I particularly like the symmetry that emerges from this architecture.
+
+``` text
+Generation order
+─────────────────────────────────────────────────────►
+
+Tesseract hOCR
+      │
+      ▼
+Full pages ──────────► Rich pages ──────────► Plain text
+    w/                     u/                     t/
+
+  Large                  Medium                  Small
+
+◄─────────────────────────────────────────────────────
+Download order
+```
+
+During generation, you progressively **remove information** to produce smaller and more accessible representations.
+
+During downloading, you progressively **receive additional information** to obtain more complete representations.
+
+| Representation | Generation priority | Download priority |
+|----------------|--------------------:|------------------:|
+| Full pages     |                   1 |                 3 |
+| Rich pages     |                   2 |                 2 |
+| Plain text     |                   3 |                 1 |
+
+The ZIP packer still does not need to understand any of these dependencies. They are encoded entirely through resource paths.
+
+## 3. Full pages as the source of truth
+
+There are now two related but distinct meanings of *source of truth* in your workflow:
+
+| Scope | Source of truth |
+|----|----|
+| Project and publication history | Git repository |
+| Document content and structure | Full page XHTML files and their referenced resources |
+| Initial machine recognition | Tesseract hOCR files |
+
+The distinction is important because the hOCR files should cease to be authoritative once proofreading begins.
+
+I would model the workflow as follows:
+
+``` text
+Original scanned images
+          │
+          ▼
+     Tesseract OCR
+          │
+          ▼
+       hOCR files
+          │
+          │ Initial import
+          ▼
+   Full page XHTML ◄─────────────┐
+          │                      │
+          │                Proofreading
+          │                OCR correction
+          │                Semantic markup
+          │                Layout correction
+          │                      │
+          ├──────────────────────┘
+          │
+          │ Rebuild derived representations
+          │
+          ├──► Rich page XHTML
+          │
+          ├──► Extracted illustrations
+          │
+          ├──► Plain text XHTML
+          │
+          ├──► Joined lines XHTML
+          │
+          ├──► Joined pages XHTML
+          │
+          ├──► Navigation document
+          │
+          └──► Aggregate XHTML
+```
+
+The initial hOCR-to-XHTML conversion is fundamentally different from the subsequent generation steps.
+
+**Importing is not rebuilding.**
+
+Once proofreaders have modified the full page XHTML files, blindly regenerating them from hOCR would destroy their corrections.
+
+I would therefore separate these operations explicitly in the build system, for example:
+
+``` bash
+# Initial document recognition and import.
+ocr
+import-hocr
+
+# Semi-automatic enrichment of canonical documents.
+detect-headings
+detect-footnotes
+detect-running-headers
+detect-running-footers
+detect-page-numbers
+
+# Manual proofreading.
+$EDITOR w/003.xhtml
+
+# Rebuild derived representations.
+build-rich-pages
+build-plain-text
+build-navigation
+build-aggregates
+
+# Package the publication.
+git2epub
+```
+
+These are illustrative command names, not assumptions about your existing scripts.
+
+## 4. Structure of a full page XHTML document
+
+Ideally, the full page XHTML should combine the following three layers of information:
+
+- **Visual information:** the original full page image.
+- **Geometric information:** the coordinates and dimensions of recognized words and other regions.
+- **Semantic information:** the logical document structure and meaning of individual elements.
+
+For example, a simplified `w/003.xhtml` document could contain:
+
+``` html
+<div class="page" id="page-003">
+
+  <img class="page-image"
+       src="003.avif"
+       alt="" />
+
+  <div class="page-header">
+    <span class="word" data-bbox="120 80 260 110">
+      Introduction
+    </span>
+  </div>
+
+  <h2>
+    <span class="word" data-bbox="120 180 250 220">
+      Chapter
+    </span>
+    <span class="word" data-bbox="270 180 290 220">
+      1
+    </span>
+  </h2>
+
+  <p>
+    <span class="word" data-bbox="120 300 180 330">
+      This
+    </span>
+    <span class="word" data-bbox="200 300 230 330">
+      is
+    </span>
+    <span class="word" data-bbox="250 300 280 330">
+      an
+    </span>
+    <br class="line" />
+    <span class="word" data-bbox="120 350 280 380">
+      example.
+    </span>
+  </p>
+
+  <div class="footnote">
+    <span class="word" data-bbox="120 1400 200 1420">
+      Note:
+    </span>
+  </div>
+
+  <div class="page-footer">
+    <span class="page-number">
+      <span class="word" data-bbox="740 1500 760 1530">
+        3
+      </span>
+    </span>
+  </div>
+
+</div>
+```
+
+The `data-bbox` attributes here are illustrative; your generator can retain its existing coordinate representation and positioning CSS.
+
+An important architectural property is that **semantic structure and geometric positioning are independent**.
+
+The `<h2>` element describes what the text means. The word coordinates describe where it appears on the original page.
+
+Both pieces of information can coexist in the same XHTML document.
+
+## 5. Deriving rich pages from full pages
+
+The corresponding `u/003.xhtml` could be generated by removing the geometric information, unwrapping word-level elements, removing the full page background image where appropriate, and retaining the semantic structure.
+
+``` html
+<div class="page" id="page-003">
+
+  <div class="page-header">
+    Introduction
+  </div>
+
+  <h2>Chapter 1</h2>
+
+  <p>
+    This is an<br class="line" />
+    example.
+  </p>
+
+  <div class="footnote">
+    Note:
+  </div>
+
+  <div class="page-footer">
+    <span class="page-number">3</span>
+  </div>
+
+</div>
+```
+
+No additional semantic recognition is necessary during this transformation.
+
+The generator should not have to determine whether `Chapter 1` is a heading, whether `Introduction` is a running header or whether `3` is a page number. These decisions have already been made and recorded in the canonical full page document.
+
+This makes the generation of rich pages comparatively simple, deterministic and inexpensive.
+
+## 6. Deriving plain text from rich pages
+
+The unjoined plain text representation would then reduce the document further:
+
+``` text
+Introduction
+
+Chapter 1
+
+This is an
+example.
+
+Note:
+
+3
+```
+
+The joined-lines representation would contain:
+
+``` text
+Introduction
+
+Chapter 1
+
+This is an example.
+
+Note:
+
+3
+```
+
+And the joined-pages representation could contain:
+
+``` text
+Chapter 1
+
+This is an example.
+
+Note:
+```
+
+The running header, running footer and page number can be removed based on their semantic markup rather than by repeatedly applying heuristic recognition algorithms.
+
+This is particularly valuable for proofreading. If a running header was incorrectly identified, a proofreader only needs to correct its classification in the full page XHTML document.
+
+All derived representations can then be regenerated.
+
+## 7. Extracted illustrations need canonical metadata, too
+
+There is one additional implication of your requirement that the full pages contain all necessary source information.
+
+If extracted images are generated by cropping full page images, their crop coordinates should also be stored in the canonical full page documents or in canonical metadata referenced by them.
+
+For example:
+
+``` html
+<figure class="illustration"
+        data-bbox="120 450 1400 980"
+        data-image-number="1">
+  <figcaption>
+    Figure 1. Example illustration.
+  </figcaption>
+</figure>
+```
+
+The generator can use this information to produce:
+
+``` text
+u/003.1.avif
+```
+
+And insert the corresponding image into the derived rich page:
+
+``` html
+<figure class="illustration">
+  <img src="003.1.avif" alt="" />
+  <figcaption>
+    Figure 1. Example illustration.
+  </figcaption>
+</figure>
+```
+
+If an illustration requires additional processing, such as rotation, masking, color correction or manually adjusted crop boundaries, the necessary transformation parameters should also be preserved.
+
+Otherwise, deleting and regenerating the extracted illustrations could lose manual corrections.
+
+This also applies to reading order, column detection, paragraph continuation across pages and discretionary hyphenation. Any nontrivial editorial decision should ideally be recorded in the canonical representation, not exclusively in a derived file.
+
+## 8. An important distinction: logical ownership versus physical storage
+
+We should retain your previously established first-use placement rule.
+
+For example:
+
+``` text
+u/003.avif
+u/003.xhtml
+w/003.xhtml
+```
+
+Here, `w/003.xhtml` references:
+
+``` html
+<img class="page-image" src="../u/003.avif" alt="" />
+```
+
+Although the image is physically stored in `u/`, it is logically part of the full page representation.
+
+This means that we cannot literally say that **everything necessary to rebuild the publication is contained inside the `w/` directory**.
+
+Instead, the more precise definition is:
+
+> The full page representation consists of the canonical full page XHTML documents and their associated source resources, independently of the physical storage location of those resources.
+
+That distinction is especially important when implementing a cleanup or rebuild operation.
+
+For example, this would be dangerous:
+
+``` bash
+rm -rf t u
+```
+
+It could delete canonical full page images that were moved into `u/` for first-use placement.
+
+Instead, the generator should distinguish between canonical and generated resources.
+
+| Resource              | Classification                              |
+|-----------------------|---------------------------------------------|
+| `w/001.xhtml`         | Canonical                                   |
+| `w/001.avif`          | Canonical                                   |
+| `u/003.avif`          | Canonical full page image                   |
+| `u/003.xhtml`         | Generated                                   |
+| `u/001.1.avif`        | Generated, assuming reproducible extraction |
+| `t/fulltext.xhtml`    | Generated                                   |
+| `t/joinedlines.xhtml` | Generated                                   |
+| `t/joinedpages.xhtml` | Generated                                   |
+| `x/allpages.xhtml`    | Generated                                   |
+
+Your strict distinction between `003.avif` and `003.1.avif` becomes particularly useful here.
+
+**Download priority and source ownership are independent properties.**
+
+## 9. Optimizing the XHTML for collaborative proofreading
+
+Since the full page XHTML documents are intended to be collaboratively edited through Git, I would also optimize their serialization for minimal diffs rather than minimal uncompressed file size.
+
+For example:
+
+``` html
+<p>
+  <span class="word" data-bbox="120 300 180 330">This</span>
+  <span class="word" data-bbox="200 300 230 330">is</span>
+  <span class="word" data-bbox="250 300 280 330">an</span>
+  <span class="word" data-bbox="300 300 420 330">examp1e.</span>
+</p>
+```
+
+Correcting the OCR error produces a minimal diff:
+
+``` diff
+-  <span class="word" data-bbox="300 300 420 330">examp1e.</span>
++  <span class="word" data-bbox="300 300 420 330">example.</span>
+```
+
+I would recommend deterministic serialization with stable attribute ordering, predictable whitespace, no automatic paragraph rewrapping, and one independently editable word or other logical unit per source line where practical.
+
+Whitespace must be handled carefully around punctuation and hyphenated words, but ZIP's DEFLATE compression should mitigate much of the storage overhead of repetitive, human-readable markup.
+
+This is another reason to distinguish between canonical and derived XHTML files. Derived files can prioritize compact serialization, while canonical files prioritize editability and stable Git diffs.
+
+## 10. Updated directory terminology
+
+With this clarification, I would settle on the following configuration:
+
+``` toml
+startup_directory = "s"
+plain_text_directory = "t"
+rich_pages_directory = "u"
+full_pages_directory = "w"
+aggregate_directory = "x"
+source_directory = "z"
+```
+
+And the following definitions:
+
+| Directory | Representation    | Role                                       |
+|-----------|-------------------|--------------------------------------------|
+| `s/`      | Startup resources | Publication initialization                 |
+| `t/`      | Plain text        | Derived, document-oriented                 |
+| `u/`      | Rich pages        | Derived, page-oriented                     |
+| `v/`      | Reserved          | Future extensions                          |
+| `w/`      | Full pages        | Canonical, page-oriented                   |
+| `x/`      | Aggregate views   | Derived, document-oriented                 |
+| `y/`      | Reserved          | Future extensions                          |
+| `z/`      | Project sources   | Build tools and auxiliary source materials |
+
+One minor naming consideration is that `source_directory` now refers to the source code and auxiliary project materials, rather than the canonical document content itself. This is not necessarily a problem, but it should be explained in the specification.
+
+## 11. Proposed architectural principle for the specification
+
+I would introduce a dedicated section called **Canonical and derived representations**, with the following central rule:
+
+> **The full page representation is the canonical editable representation of the publication. All lower-fidelity representations SHOULD be reproducibly derivable from the full page representation, its associated resources, and the publication's build configuration, without repeating OCR or semantic recognition.**
+
+And a corresponding editorial rule:
+
+> Corrections to textual content, reading order, semantic structure, illustration boundaries and other editorial information SHOULD be applied to the canonical representation. Generated representations SHOULD NOT be edited directly.
+
+For the general-purpose `linearized-epub-spec`, I would make this a recommendation for publications implementing the three-level representation model, rather than a mandatory requirement for every linearized EPUB. For your `epub-fxl-scanner` workflow, it could be a strict requirement.
+
+This gives your architecture three complementary principles:
+
+- **Authors choose paths. Packers sort paths.**
+- **The basename identifies the image; the directory identifies its download priority.**
+- **Edit the most complete representation; distribute the simplest representations first.**
+
+The third principle explains particularly well why `full_pages_directory` is the appropriate name. The full pages are simultaneously the final high-fidelity rendering delivered to readers and the primary editable input for publication generation.
+
+I have kept this as a design discussion rather than modifying Draft 0.3. The example XHTML attributes and build commands are illustrative proposals, not verified descriptions of your current implementation.
+
+## Prompt:
+
+12/25/2026, 3:31:55 PM
+
+# Response annotations:
+
+<response-annotations>
+[{"id":"f5829412-166c-4f6f-b85a-ed1df9cac799","text":"The initial hOCR-to-XHTML conversion is fundamentally different from the subsequent generation steps.","source":{"contentOffsets":{"startOffset":4357,"endOffset":4458},"bodyOffsets":{"startOffset":4313,"endOffset":4414},"messageId":"6c2c9c42-747b-4a38-a675-eb3360f4bb91","startOffset":4357,"endOffset":4458}}]
+</response-annotations>
+
+## My request:
+
+yes, let me shortly explain the detail of "hOCR-to-XHTML conversion":
+
+in terms of "data richness", this conversion is "mostly lossless", because it preserves
+
+- the document structure (areas, paragraphs, lines, words, "extracted images")
+- word positions (word bboxes)
+
+the only "special" thing about this conversion is that it makes the HOCR files readable with a normal web browser (without javascript), by transforming HOCR code like
+
+    <span class='ocrx_word' id='word_1_4' title='bbox 2219 293 2334 351; x_wconf 96'>der</span>
+
+into HTML code like
+
+    <span style="left:1109.5px;top:146.5px;font-size:29.0px;transform:scaleX(1.0977803879892982)">der</span>
+
+(note: the positions are scaled down to 50%, because the conversion also includes the compression of the page images from 600 dpi to 300 dpi, to produce smaller output files)
+
+(i guess for proofreading, i should also preserve the `x_wconf` (word confidence) values of each word...)
+
+ok, please generate version 0.4 of our linearized-epub-spec
+
+## Response:
+
+12/25/2026, 3:31:58 PM
+
+> **Inspected and updated README workflow documentation for Rich Metadata**
+>
+> **Inspecting README for Rich Metadata**
+>
+> Worked for 1m 5s
+
+[Download linearized-epub-spec — Draft 0.4 (readme.md)](sandbox:/mnt/data/readme-0.4.md)
+
+I have updated Draft 0.3 to incorporate our discussion about representation hierarchies, canonical source documents, hOCR conversion, proofreading and progressive rendering.
+
+## Changes in Draft 0.4
+
+| Feature | Change |
+|----|----|
+| Directory terminology | Adopted `plain_text_directory`, `rich_pages_directory` and `full_pages_directory` |
+| Information hierarchy | Established `plain text ⊆ rich pages ⊆ full pages` in terms of recoverable information |
+| Canonical representation | Full page XHTML documents and their associated resources are authoritative |
+| Plain text | Three independently consumable whole-book XHTML representations |
+| Rich pages | One XHTML document per page, with optional JavaScript-based line joining |
+| Full pages | Semantic markup, word geometry, transparent text layer and full page images |
+| hOCR conversion | Documented initial import, coordinate scaling and browser-readable positioning |
+| Word confidence | Recommended preserving original `x_wconf` values |
+| Semantic enrichment | Documented semi-automatic recognition and manual correction |
+| Progressive rendering | Rich pages as temporary previews of full pages |
+| Source ownership | Distinguished canonical resources from their physical download priority |
+| Verification | Added a proofreading and regeneration round-trip test |
+
+## Updated configuration
+
+``` toml
+startup_directory = "s"
+plain_text_directory = "t"
+rich_pages_directory = "u"
+full_pages_directory = "w"
+aggregate_directory = "x"
+source_directory = "z"
+```
+
+## Generation order versus download order
+
+One of the central architectural principles introduced in this draft is:
+
+> **Edit full pages; deliver plain text first.**
+
+``` text
+Generation order
+─────────────────────────────────────────────────────►
+
+Full pages ──────────► Rich pages ──────────► Plain text
+    w/                     u/                     t/
+
+  Large                  Medium                  Small
+  Canonical              Derived                 Derived
+
+◄─────────────────────────────────────────────────────
+Download order
+```
+
+The specification explicitly distinguishes this authoring workflow from the physical ZIP ordering algorithm. A packer still does not need to understand any of these relationships.
+
+## Updated reference layout
+
+``` text
+mimetype
+.gitignore
+.nojekyll
+META-INF/container.xml
+config.toml
+content.opf
+git-init.py
+index.xhtml
+license.txt
+readme.md
+
+s/cover.avif
+s/nav.xhtml
+
+shell.nix
+
+t/fulltext.xhtml
+t/joinedlines.xhtml
+t/joinedpages.xhtml
+t/style.css
+
+u/001.1.avif
+u/001.2.avif
+u/001.xhtml
+u/002.xhtml
+u/003.avif
+u/003.xhtml
+u/007.1.avif
+u/007.xhtml
+
+w/001.avif
+w/001.xhtml
+w/002.avif
+w/002.xhtml
+w/003.xhtml
+w/007.avif
+w/007.xhtml
+w/203.avif
+w/203.xhtml
+
+x/allpages.xhtml
+
+z/bin/scan.py
+z/doc/build.md
+z/src/scanner/__init__.py
+z/tests/test_pages.py
+```
+
+## Preserving hOCR information
+
+I included both of your original conversion examples, followed by a proposed extension for preserving OCR metadata:
+
+``` html
+<span id="word_1_4"
+      data-bbox="2219 293 2334 351"
+      data-x-wconf="96"
+      style="left:1109.5px;top:146.5px;font-size:29.0px;transform:scaleX(1.0977803879892982)">der</span>
+```
+
+I deliberately made these additional attributes recommendations rather than requirements.
+
+In particular, I think preserving `x_wconf` would be valuable for your collaborative proofreading workflow. It would allow a custom reader or proofreading tool to highlight low-confidence words without repeating OCR.
+
+I also recommend distinguishing between **machine confidence** and **human verification**. For example, a future implementation could use:
+
+``` html
+<span data-x-wconf="42" data-verified="1">example</span>
+```
+
+The original recognition confidence remains available even after a human has verified or corrected the word. I have not prescribed this particular verification attribute in the specification.
+
+## An important distinction for rebuilding
+
+The specification now explicitly states:
+
+> **Download priority does not determine ownership.**
+
+For example, `u/003.avif` remains a canonical full page image even though it is physically stored in the rich pages directory.
+
+Consequently, a rebuild operation must not simply delete the entire `u/` directory. This is an important consequence of combining first-use resource placement with canonical editable source documents.
+
+## Verification
+
+I programmatically verified the bytewise ordering of both example path listings and checked the Python snippets for syntax errors. I have not tested the hOCR conversion, browser rendering, Nix environment or proofreading round trip against your actual implementation. The proposed OCR metadata attributes remain illustrative rather than implementation requirements.
+
+The existing ZIP ordering algorithm remains unchanged, and Draft 0.3 has been preserved.
+
+[Download Draft 0.4](sandbox:/mnt/data/readme-0.4.md) · [Previous Draft 0.3](sandbox:/mnt/data/readme-0.3.md)
 
 ------------------------------------------------------------------------
 
